@@ -13,6 +13,16 @@ export type RegisterSW = (options: {
 const OFFLINE_READY_MS = 4000;
 
 /**
+ * Service workers only run on http(s). A relative build (`npm run build:relative`)
+ * opened from file:// or an app wrapper's own scheme works without one (it never
+ * needs the network), so it skips registration instead of warning that it failed.
+ */
+export function canUseServiceWorker(url: string = location.href): boolean {
+  const { protocol } = new URL(url);
+  return protocol === 'https:' || protocol === 'http:';
+}
+
+/**
  * Register the service worker and show a notice in `container`: once when the
  * app is first cached for offline use, and whenever a new version is waiting.
  * A waiting version only takes over when the user clicks Reload, so a session

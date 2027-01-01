@@ -2,21 +2,10 @@
 // (base path, Cache-Control: max-age=600), replace it with a newer build, and
 // check that tabs which already cached the app pick up the new version.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { build, type Plugin } from 'vite';
+import { type Plugin } from 'vite';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
-import { createServer, type Server } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { extname, join, normalize } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const root = fileURLToPath(new URL('../..', import.meta.url));
-const base = '/fla-viewer/';
-
-const contentTypes: Record<string, string> = {
-  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.webmanifest': 'application/manifest+json',
-};
+import { rmSync } from 'node:fs';
+import { buildApp, launchOptions, staticServer, waitForActiveWorker } from './helpers/static-app';
 
 /** Stamp a build so a page can tell which one it runs: in the HTML and in the app chunk. */
 function buildStamp(id: string): Plugin {
@@ -29,74 +18,28 @@ function buildStamp(id: string): Plugin {
   };
 }
 
-async function buildApp(id: string): Promise<string> {
-  const outDir = mkdtempSync(join(tmpdir(), `fla-viewer-${id}-`));
-  // Vitest runs with NODE_ENV=test; build as production, as deploy.yml does
-  const nodeEnv = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    await build({ root, base, mode: 'production', logLevel: 'error', plugins: [buildStamp(id)], build: { outDir, emptyOutDir: true } });
-  } finally {
-    process.env.NODE_ENV = nodeEnv;
-  }
-  return outDir;
-}
-
-/** A static server like GitHub Pages: everything cacheable for 10 minutes, and the deployed directory can be swapped. */
-function pagesServer() {
-  let dir = '';
-  const server: Server = createServer((req, res) => {
-    const path = new URL(req.url ?? '/', 'http://x').pathname;
-    if (!path.startsWith(base)) { res.writeHead(404).end(); return; }
-    let file = normalize(join(dir, decodeURIComponent(path.slice(base.length))));
-    if (!file.startsWith(dir)) { res.writeHead(403).end(); return; }
-    try {
-      if (statSync(file).isDirectory()) file = join(file, 'index.html');
-      const body = readFileSync(file);
-      res.writeHead(200, { 'Content-Type': contentTypes[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'max-age=600' });
-      res.end(body);
-    } catch {
-      res.writeHead(404).end();
-    }
-  });
-  return {
-    deploy(outDir: string) { dir = outDir; },
-    async listen(): Promise<string> {
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const address = server.address() as { port: number };
-      return `http://127.0.0.1:${address.port}${base}`;
-    },
-    close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }),
-  };
-}
+const builds = [
+  { name: 'GitHub Pages build', base: '/fla-viewer/', mount: '/fla-viewer/' },
+  { name: 'relative build', base: './', mount: '/any/folder/' },
+];
 
 const buildIdOf = (page: Page) => page.evaluate(() => (window as unknown as { __buildId?: string }).__buildId);
 const noticeOf = (page: Page) => page.locator('.pwa-notice');
 
-async function waitForActiveWorker(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    const registration = await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no service worker became active')), 30_000)),
-    ]);
-    if (!registration.active) throw new Error('no active service worker');
-  });
-}
-
-describe('re-deploy updates (production build)', () => {
+describe.each(builds)('re-deploy updates ($name)', ({ base, mount }) => {
   let v1: string;
   let v2: string;
-  let server: ReturnType<typeof pagesServer>;
+  let server: ReturnType<typeof staticServer>;
   let appUrl: string;
   let browser: Browser;
 
   beforeAll(async () => {
-    v1 = await buildApp('v1');
-    v2 = await buildApp('v2');
-    server = pagesServer();
+    v1 = await buildApp(base, 'v1', [buildStamp('v1')]);
+    v2 = await buildApp(base, 'v2', [buildStamp('v2')]);
+    server = staticServer(mount);
     server.deploy(v1);
     appUrl = await server.listen();
-    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    browser = await chromium.launch(launchOptions());
   }, 180_000);
 
   afterAll(async () => {

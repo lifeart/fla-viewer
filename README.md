@@ -61,6 +61,8 @@ The Download button appears for every loaded file. Formats the document or brows
 
 After the first visit the viewer works without a network: a service worker caches the whole app, including the export libraries and fonts, and the browser can install it as an app. When a new version is deployed, a notice offers to reload; until then open tabs keep the version they started with. Bookmark the address with its trailing slash (`/fla-viewer/`): without it the URL is outside the cached app and only works online. Fonts used by FLA text are shipped with the app (Press Start 2P, from `@fontsource`), never loaded from a font CDN.
 
+A relative build (`npm run build:relative`) caches itself the same way from whatever folder a web server serves it in. Opened from `file://` or an app wrapper's own scheme, where service workers can't run, it skips the service worker; it needs no network there anyway.
+
 ## Controls
 
 | Input | Action |
@@ -119,7 +121,7 @@ npm run preview        # serve the build
 
 ### Tests
 
-Tests use Vitest in browser mode with Playwright Chromium, because the renderer needs a real Canvas. Files named `*.node.test.ts` run in Node instead: `offline.node.test.ts` builds the app, serves it, loads it in Chromium, stops the server and checks the app still loads, plays the sample and loads every chunk from the service worker cache.
+Tests use Vitest in browser mode with Playwright Chromium, because the renderer needs a real Canvas. Files named `*.node.test.ts` run in Node instead: `offline.node.test.ts` builds the app (as deployed, and as a relative build served from another folder), serves it, loads it in Chromium, stops the server and checks the app still loads, plays the sample and loads every chunk from the service worker cache. `update.node.test.ts` checks that a re-deploy reaches tabs that cached the app.
 
 ```bash
 npx playwright install chromium   # once

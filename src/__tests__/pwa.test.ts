@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { setupServiceWorker, type RegisterSW } from '../pwa';
+import { canUseServiceWorker, setupServiceWorker, type RegisterSW } from '../pwa';
 
 type Callbacks = Parameters<RegisterSW>[0];
 
@@ -152,5 +152,21 @@ describe('setupServiceWorker', () => {
     sw.callbacks().onRegisterError!(new Error('blocked'));
     expect(warn).toHaveBeenCalled();
     expect(container.querySelector('.pwa-notice')).toBeNull();
+  });
+});
+
+describe('canUseServiceWorker', () => {
+  it('registers on http and https, including a relative build in any folder', () => {
+    expect(canUseServiceWorker('https://lifeart.github.io/fla-viewer/')).toBe(true);
+    expect(canUseServiceWorker('http://localhost:4173/any/folder/index.html')).toBe(true);
+  });
+
+  it('skips file:// and app wrapper schemes, where no service worker can run', () => {
+    expect(canUseServiceWorker('file:///home/me/dist/index.html')).toBe(false);
+    expect(canUseServiceWorker('app://fla-viewer/index.html')).toBe(false);
+  });
+
+  it('defaults to the current page', () => {
+    expect(canUseServiceWorker()).toBe(true);
   });
 });

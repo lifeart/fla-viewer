@@ -1,19 +1,20 @@
 // End-to-end offline check: build the app as it is deployed (GitHub Pages base
-// path), load it once online, shut the server down, and use it again.
+// path) and as `npm run build:relative` makes it (served from an arbitrary
+// folder), load it once online, shut the server down, and use it again.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { build, preview, type PreviewServer } from 'vite';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { buildApp, launchOptions, staticServer, waitForActiveWorker } from './helpers/static-app';
 
-const root = fileURLToPath(new URL('../..', import.meta.url));
-const base = '/fla-viewer/';
+const builds = [
+  { name: 'GitHub Pages build', base: '/fla-viewer/', mount: '/fla-viewer/' },
+  { name: 'relative build', base: './', mount: '/any/folder/' },
+];
 
-describe('offline support (production build)', () => {
+describe.each(builds)('offline support ($name)', ({ base, mount }) => {
   let outDir: string;
-  let server: PreviewServer;
+  let server: ReturnType<typeof staticServer>;
   let browser: Browser;
   let context: BrowserContext;
   let page: Page;
@@ -21,19 +22,12 @@ describe('offline support (production build)', () => {
   const offsiteRequests: string[] = [];
 
   beforeAll(async () => {
-    outDir = mkdtempSync(join(tmpdir(), 'fla-viewer-offline-'));
-    // Vitest runs with NODE_ENV=test; build as production, as deploy.yml does
-    const nodeEnv = process.env.NODE_ENV;
-    process.env.NODE_ENV = 'production';
-    try {
-      await build({ root, base, mode: 'production', logLevel: 'error', build: { outDir, emptyOutDir: true } });
-    } finally {
-      process.env.NODE_ENV = nodeEnv;
-    }
-    server = await preview({ root, base, logLevel: 'error', build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
-    appUrl = server.resolvedUrls!.local[0];
+    outDir = await buildApp(base, 'offline');
+    server = staticServer(mount);
+    server.deploy(outDir);
+    appUrl = await server.listen();
 
-    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    browser = await chromium.launch(launchOptions());
     context = await browser.newContext();
     const origin = new URL(appUrl).origin;
     context.on('request', request => {
@@ -44,21 +38,15 @@ describe('offline support (production build)', () => {
 
     // First visit, online: the service worker installs and precaches the app
     await page.goto(appUrl);
-    await page.evaluate(async () => {
-      const registration = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('no service worker became active')), 30_000)),
-      ]);
-      if (!registration.active) throw new Error('no active service worker');
-    });
+    await waitForActiveWorker(page);
 
     // Go offline for real: nothing serves the app any more
-    await new Promise<void>((resolve, reject) => server.httpServer.close(error => (error ? reject(error) : resolve())));
+    await server.close();
   }, 120_000);
 
   afterAll(async () => {
     await browser?.close();
-    if (server?.httpServer.listening) await server.close();
+    await server?.close();
     if (outDir) rmSync(outDir, { recursive: true, force: true });
   });
 
@@ -67,6 +55,14 @@ describe('offline support (production build)', () => {
     expect(response?.ok()).toBe(true);
     expect(await page.title()).toContain('FLA Viewer');
     await expect(page.locator('#drop-zone').isVisible()).resolves.toBe(true);
+  });
+
+  it('opens index.html by name offline', async () => {
+    const tab = await context.newPage();
+    const response = await tab.goto(`${appUrl}index.html`);
+    expect(response?.ok()).toBe(true);
+    await expect(tab.locator('#drop-zone').isVisible()).resolves.toBe(true);
+    await tab.close();
   });
 
   it('opens a URL with a query string (embed mode) offline', async () => {
@@ -94,7 +90,7 @@ describe('offline support (production build)', () => {
   it('serves every built file from the cache, including lazily loaded export chunks and fonts', async () => {
     const files = readdirSync(join(outDir, 'assets'))
       .filter(name => /\.(js|css|woff2)$/.test(name))
-      .map(name => `${base}assets/${name}`);
+      .map(name => `${mount}assets/${name}`);
     expect(files.some(name => name.includes('mp4-muxer'))).toBe(true);
     expect(files.some(name => name.endsWith('.woff2'))).toBe(true);
 
@@ -114,7 +110,7 @@ describe('offline support (production build)', () => {
   it('loads the export libraries offline', async () => {
     const muxer = readdirSync(join(outDir, 'assets')).find(name => name.startsWith('mp4-muxer') && name.endsWith('.js'))!;
     // A string, so Vitest doesn't rewrite the import() for Node
-    const exported = await page.evaluate(`import(${JSON.stringify(`${base}assets/${muxer}`)}).then(m => Object.keys(m).length)`);
+    const exported = await page.evaluate(`import(${JSON.stringify(`${mount}assets/${muxer}`)}).then(m => Object.keys(m).length)`);
     expect(exported).toBeGreaterThan(0);
   });
 
@@ -131,8 +127,13 @@ describe('offline support (production build)', () => {
   it('is installable: the manifest and its icons are cached', async () => {
     const manifestHref = await page.locator('link[rel="manifest"]').getAttribute('href');
     expect(manifestHref).toBe(`${base}manifest.webmanifest`);
+    expect(new URL(manifestHref!, appUrl).pathname).toBe(`${mount}manifest.webmanifest`);
     const manifest = await page.evaluate(async href => (await fetch(href)).json(), manifestHref!);
     expect(manifest.display).toBe('standalone');
+    // start_url and scope resolve (against the manifest) to the folder the app is served from
+    const manifestUrl = new URL(manifestHref!, appUrl);
+    expect(new URL(manifest.start_url, manifestUrl).pathname).toBe(mount);
+    expect(new URL(manifest.scope, manifestUrl).pathname).toBe(mount);
     const sizes = manifest.icons.map((icon: { sizes: string }) => icon.sizes);
     expect(sizes).toEqual(expect.arrayContaining(['192x192', '512x512']));
     const iconsOk = await page.evaluate(async ({ icons, href }) => Promise.all(
