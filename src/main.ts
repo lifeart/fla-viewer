@@ -7,6 +7,8 @@ import { availableExportFormats, detectExportCapabilities, type ExportFormat } f
 import { readDirectoryEntry, type XFLFolderEntry } from './xfl-folder';
 import { setEdgeDecoderDebug, setImplicitMoveToAfterClose, setEdgeSplittingOnStyleChange } from './edge-decoder';
 import type { PlayerState, FLADocument, DisplayElement, Symbol } from './types';
+import { registerSW } from 'virtual:pwa-register';
+import { canUseServiceWorker, setupServiceWorker } from './pwa';
 
 // View pan distance in CSS pixels per button press / arrow key press
 const PAN_STEP = 20;
@@ -1489,4 +1491,5 @@ export class FLAViewerApp {
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
   new FLAViewerApp();
+  if (canUseServiceWorker()) setupServiceWorker(registerSW);
 });
