@@ -29,36 +29,46 @@ export async function buildApp(base: string, name: string, plugins: Plugin[] = [
 }
 
 /**
- * A static server like GitHub Pages: the deployed directory is served under
- * `mount`, everything cacheable for 10 minutes, and the directory can be swapped
- * (a re-deploy) or the server stopped (offline) and started again.
+ * A static server: the deployed directory is served under `mount` with the given
+ * Cache-Control (GitHub Pages sends max-age=600), and the directory can be
+ * swapped (a re-deploy) or the server stopped (offline) and started again.
+ * Tests that check the service worker serves files offline pass 'no-store', so
+ * the browser's HTTP cache can't answer in its place.
  */
-export function staticServer(mount: string) {
+export function staticServer(mount: string, cacheControl = 'max-age=600') {
   let dir = '';
   let server: Server | null = null;
   const handler = (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => {
     const path = new URL(req.url ?? '/', 'http://x').pathname;
     if (!path.startsWith(mount)) { res.writeHead(404).end(); return; }
-    let file = normalize(join(dir, decodeURIComponent(path.slice(mount.length))));
+    let file: string;
+    try {
+      file = normalize(join(dir, decodeURIComponent(path.slice(mount.length))));
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
     if (file !== dir && !file.startsWith(dir + sep)) { res.writeHead(403).end(); return; }
     try {
       if (statSync(file).isDirectory()) file = join(file, 'index.html');
       const body = readFileSync(file);
-      res.writeHead(200, { 'Content-Type': contentTypes[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'max-age=600' });
+      res.writeHead(200, { 'Content-Type': contentTypes[extname(file)] ?? 'application/octet-stream', 'Cache-Control': cacheControl });
       res.end(body);
     } catch {
       res.writeHead(404).end();
     }
   };
-  let port = 0;
   return {
     deploy(outDir: string) { dir = normalize(outDir); },
-    /** Start (or restart, on the same port) and resolve to the app's URL. */
+    /** Start (or start again, on a free port) and resolve to the app's URL. */
     async listen(): Promise<string> {
-      server = createServer(handler);
-      await new Promise<void>(resolve => server!.listen(port, '127.0.0.1', resolve));
-      port = (server.address() as { port: number }).port;
-      return `http://127.0.0.1:${port}${mount}`;
+      const s = createServer(handler);
+      await new Promise<void>((resolve, reject) => {
+        s.once('error', reject);
+        s.listen(0, '127.0.0.1', () => { s.off('error', reject); resolve(); });
+      });
+      server = s;
+      return `http://127.0.0.1:${(s.address() as { port: number }).port}${mount}`;
     },
     async close(): Promise<void> {
       const s = server;

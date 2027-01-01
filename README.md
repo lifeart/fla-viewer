@@ -61,7 +61,7 @@ The Download button appears for every loaded file. Formats the document or brows
 
 After the first visit the viewer works without a network: a service worker caches the whole app, including the export libraries and fonts, and the browser can install it as an app. When a new version is deployed, a notice offers to reload; until then open tabs keep the version they started with. Bookmark the address with its trailing slash (`/fla-viewer/`): without it the URL is outside the cached app and only works online. Fonts used by FLA text are shipped with the app (Press Start 2P, from `@fontsource`), never loaded from a font CDN.
 
-A relative build (`npm run build:relative`) caches itself the same way from whatever folder a web server serves it in. Opened from `file://` or an app wrapper's own scheme, where service workers can't run, it skips the service worker; it needs no network there anyway.
+A relative build (`npm run build:relative`) caches itself the same way from whatever folder a web server serves it in. Served by an app wrapper under its own scheme, where service workers can't run, it skips the service worker and needs no network anyway.
 
 ## Controls
 

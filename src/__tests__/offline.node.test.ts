@@ -23,7 +23,7 @@ describe.each(builds)('offline support ($name)', ({ base, mount }) => {
 
   beforeAll(async () => {
     outDir = await buildApp(base, 'offline');
-    server = staticServer(mount);
+    server = staticServer(mount, 'no-store');
     server.deploy(outDir);
     appUrl = await server.listen();
 
@@ -53,6 +53,8 @@ describe.each(builds)('offline support ($name)', ({ base, mount }) => {
   it('reloads with the server gone', async () => {
     const response = await page.reload();
     expect(response?.ok()).toBe(true);
+    expect(response?.fromServiceWorker()).toBe(true);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
     expect(await page.title()).toContain('FLA Viewer');
     await expect(page.locator('#drop-zone').isVisible()).resolves.toBe(true);
   });
@@ -140,6 +142,14 @@ describe.each(builds)('offline support ($name)', ({ base, mount }) => {
       icons.map(async (icon: { src: string }) => (await fetch(new URL(icon.src, new URL(href, location.href)))).ok),
     ), { icons: manifest.icons, href: manifestHref! });
     expect(iconsOk.every(Boolean)).toBe(true);
+  });
+
+  it('does not answer a missing file with the app', async () => {
+    const tab = await context.newPage();
+    // Not precached (the social preview image) and the server is gone: a network error, not index.html
+    const response = await tab.goto(`${appUrl}og-image.png`).catch(() => null);
+    expect(response?.ok() ?? false).toBe(false);
+    await tab.close();
   });
 
   it('never contacts another origin (no font CDN or other network dependency)', () => {

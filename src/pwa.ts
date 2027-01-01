@@ -14,8 +14,8 @@ const OFFLINE_READY_MS = 4000;
 
 /**
  * Service workers only run on http(s). A relative build (`npm run build:relative`)
- * opened from file:// or an app wrapper's own scheme works without one (it never
- * needs the network), so it skips registration instead of warning that it failed.
+ * served by an app wrapper under its own scheme works without one (everything is
+ * local), so it skips registration instead of warning that it failed.
  */
 export function canUseServiceWorker(url: string = location.href): boolean {
   const { protocol } = new URL(url);

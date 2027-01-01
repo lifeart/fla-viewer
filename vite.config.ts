@@ -37,6 +37,9 @@ export default defineConfig({
         globIgnores: ['og-image.png'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
+        // Only folder addresses (with any query, e.g. ?embed=true) fall back to the
+        // cached page; a direct link to a file such as og-image.png gets the real response
+        navigateFallbackAllowlist: [/\/(index\.html)?(\?.*)?$/],
       },
     }),
   ],
