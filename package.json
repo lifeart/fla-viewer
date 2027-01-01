@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:relative": "tsc && vite build --base=./",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
