@@ -55,7 +55,7 @@ Open Adobe Animate / Flash `.fla` files in the browser. Parsing, playback and ex
 | Current frame | `.png` or `.svg` |
 | Sprite sheet | `.png` atlas + `.json` |
 
-The Download button only appears when the browser supports WebCodecs (`VideoEncoder` and `AudioEncoder`) and the document has more than one frame.
+The Download button appears for every loaded file. Formats the document or browser can't produce are greyed out: animated formats need more than one frame, and MP4/WebM need WebCodecs (`VideoEncoder` and `AudioEncoder`).
 
 ## Controls
 
