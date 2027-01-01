@@ -67,11 +67,16 @@ The Download button appears for every loaded file. Formats the document or brows
 | `PgUp` `PgDn` | Previous / next scene |
 | `+` `-` `0` | Zoom in / zoom out / reset view |
 | `Shift` + arrows, or drag the canvas | Pan |
+| `L` | Library panel |
 | `D` | Debug panel |
 | `M` | Mute |
 | `F` | Fullscreen |
 
 The upload widget can be dragged aside or closed once a file is open.
+
+### Library panel
+
+Press `L` or the library button. It lists the file's symbols, bitmaps, sounds and videos, with search and a type filter. Selecting a symbol plays its own timeline, fitted to its artwork, and exports it alone as a PNG of the current frame, a GIF, or MP4/WebM where WebCodecs is available. Bitmaps save as PNG and sounds can be played. Idea from the fla-viewer-updver fork by ylcraps.
 
 ### Debug panel
 

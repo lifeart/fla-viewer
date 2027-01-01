@@ -27,3 +27,9 @@ declare module '*.mp3?url' {
   const url: string;
   export default url;
 }
+
+// Raw text imports, e.g. the app's index.html so UI tests use the real markup.
+declare module '*.html?raw' {
+  const text: string;
+  export default text;
+}

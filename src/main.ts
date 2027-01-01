@@ -2,6 +2,7 @@ import { FLAParser } from './fla-parser';
 import { FLAPlayer } from './player';
 import { exportVideo, downloadBlob, exportPNGSequence, exportSingleFrame, exportSpriteSheet, exportGIF, exportWebM, exportSVG } from './video-exporter';
 import { generateSampleFLA } from './sample-generator';
+import { LibraryPanel } from './library-panel';
 import { availableExportFormats, detectExportCapabilities, type ExportFormat } from './export-formats';
 import { readDirectoryEntry, type XFLFolderEntry } from './xfl-folder';
 import { setEdgeDecoderDebug, setImplicitMoveToAfterClose, setEdgeSplittingOnStyleChange } from './edge-decoder';
@@ -26,6 +27,8 @@ export class FLAViewerApp {
   private prevBtn: HTMLButtonElement;
   private nextBtn: HTMLButtonElement;
   private debugBtn: HTMLButtonElement;
+  private libraryBtn: HTMLButtonElement | null;
+  private library: LibraryPanel | null = null;
   private muteBtn: HTMLButtonElement;
   private volumeSlider: HTMLInputElement;
   private fullscreenBtn: HTMLButtonElement;
@@ -113,6 +116,11 @@ export class FLAViewerApp {
     this.prevBtn = document.getElementById('prev-btn') as HTMLButtonElement;
     this.nextBtn = document.getElementById('next-btn') as HTMLButtonElement;
     this.debugBtn = document.getElementById('debug-btn') as HTMLButtonElement;
+    this.libraryBtn = document.getElementById('library-btn') as HTMLButtonElement | null;
+    const libraryPanel = document.getElementById('library-panel');
+    if (libraryPanel) {
+      this.library = new LibraryPanel(libraryPanel, { button: this.libraryBtn });
+    }
     this.muteBtn = document.getElementById('mute-btn') as HTMLButtonElement;
     this.volumeSlider = document.getElementById('volume-slider') as HTMLInputElement;
     this.fullscreenBtn = document.getElementById('fullscreen-btn') as HTMLButtonElement;
@@ -281,6 +289,7 @@ export class FLAViewerApp {
     this.prevBtn.addEventListener('click', () => this.player?.prevFrame());
     this.nextBtn.addEventListener('click', () => this.player?.nextFrame());
     this.debugBtn.addEventListener('click', () => this.toggleDebug());
+    this.libraryBtn?.addEventListener('click', () => this.toggleLibrary());
     this.debugCloseBtn?.addEventListener('click', () => this.closeDebug());
 
     // Scene navigation
@@ -471,7 +480,11 @@ export class FLAViewerApp {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        target.isContentEditable
+        target.isContentEditable ||
+        // The library panel's rows and buttons handle their own keys (Space,
+        // Enter, arrows). Check the event path: selecting a row rebuilds the
+        // list, so the target may already be detached from the panel.
+        e.composedPath().some((el) => el instanceof HTMLElement && el.classList.contains('library-panel'))
       )) {
         return;
       }
@@ -529,6 +542,14 @@ export class FLAViewerApp {
         case 'd':
         case 'D':
           this.toggleDebug();
+          break;
+        case 'l':
+        case 'L':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            // Opening focuses the search box; don't let this key type an "l" into it.
+            e.preventDefault();
+            this.toggleLibrary();
+          }
           break;
         case 'm':
         case 'M':
@@ -687,6 +708,11 @@ export class FLAViewerApp {
     this.fullscreenBtn.innerHTML = document.fullscreenElement
       ? this.exitFullscreenIcon
       : this.fullscreenIcon;
+  }
+
+  private toggleLibrary(): void {
+    if (!this.player) return;
+    this.library?.toggle();
   }
 
   private toggleDebug(): void {
@@ -1157,6 +1183,7 @@ export class FLAViewerApp {
       // still be saved as PNG/SVG, and only MP4/WebM need WebCodecs. The
       // dialog disables the formats this document or browser can't do.
       this.currentFileName = file.name.replace(/\.(fla|xfl)$/i, '');
+      this.library?.setDocument(doc, this.currentFileName);
       this.updateExportFormats(hasMultipleFrames);
       this.downloadBtn.classList.remove('hidden');
 

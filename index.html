@@ -853,6 +853,176 @@
       color: var(--text-primary);
     }
 
+    .library-panel {
+      display: none;
+      position: absolute;
+      left: 8px;
+      top: 8px;
+      width: 300px;
+      max-height: calc(100% - 16px);
+      background: var(--bg-secondary);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      overflow: hidden;
+      z-index: 100;
+      font-size: 12px;
+    }
+
+    .library-panel.active {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .library-header {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 10px;
+      background: var(--bg-tertiary);
+      border-bottom: 1px solid var(--border-color);
+      font-weight: 600;
+    }
+
+    .library-count {
+      color: var(--text-secondary);
+      font-weight: normal;
+      margin-right: auto;
+    }
+
+    .library-controls {
+      display: flex;
+      gap: 6px;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .library-controls input,
+    .library-controls select {
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 4px 6px;
+      font-size: 12px;
+    }
+
+    .library-controls input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .library-list {
+      list-style: none;
+      margin: 0;
+      padding: 4px 0;
+      overflow-y: auto;
+      flex: 1 1 auto;
+      min-height: 80px;
+    }
+
+    .library-item {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      column-gap: 6px;
+      padding: 4px 10px;
+      cursor: pointer;
+    }
+
+    .library-item:hover,
+    .library-item:focus-visible {
+      background: var(--bg-tertiary);
+    }
+
+    .library-item.selected {
+      background: var(--accent-dim);
+    }
+
+    .library-badge {
+      grid-row: span 2;
+      align-self: center;
+      font-size: 10px;
+      padding: 1px 4px;
+      border-radius: 3px;
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+    }
+
+    .library-item-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .library-item-detail,
+    .library-empty,
+    .library-status {
+      color: var(--text-secondary);
+      font-size: 11px;
+    }
+
+    .library-empty {
+      padding: 8px 10px;
+    }
+
+    .library-preview {
+      border-top: 1px solid var(--border-color);
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+
+    .library-preview[hidden] {
+      display: none;
+    }
+
+    .library-preview-stage {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 60px;
+      max-height: 180px;
+      background: var(--bg-primary);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .library-canvas[hidden] {
+      display: none;
+    }
+
+    .library-preview-info {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .library-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    .library-action {
+      background: var(--bg-tertiary);
+      color: var(--text-primary);
+      border: 1px solid var(--border-color);
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .library-action:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+
+    .library-action:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+
     .debug-close-btn {
       background: transparent;
       border: none;
@@ -1775,6 +1945,33 @@
           <canvas id="stage"></canvas>
         </div>
 
+        <div class="library-panel" id="library-panel" role="dialog" aria-label="Library" tabindex="-1">
+          <div class="library-header">
+            <span>Library</span>
+            <span class="library-count"></span>
+            <button class="debug-close-btn library-close-btn" title="Close (Esc)">&times;</button>
+          </div>
+          <div class="library-controls">
+            <input type="search" class="library-search" placeholder="Search by name" aria-label="Search the library">
+            <select class="library-kind" aria-label="Item type">
+              <option value="">All</option>
+              <option value="symbol">Symbols</option>
+              <option value="bitmap">Bitmaps</option>
+              <option value="sound">Sounds</option>
+              <option value="video">Videos</option>
+            </select>
+          </div>
+          <ul class="library-list" role="listbox" aria-label="Library items"></ul>
+          <div class="library-preview" hidden>
+            <div class="library-preview-stage">
+              <canvas class="library-canvas" hidden></canvas>
+            </div>
+            <div class="library-preview-info"></div>
+            <div class="library-actions"></div>
+            <div class="library-status" aria-live="polite"></div>
+          </div>
+        </div>
+
         <div class="debug-panel" id="debug-panel">
           <div class="debug-panel-header">
             <div class="debug-panel-title">
@@ -1888,6 +2085,9 @@
             <svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
           </button>
 
+          <button class="transport-btn" id="library-btn" title="Library (L)" aria-controls="library-panel" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z"/></svg>
+          </button>
           <button class="transport-btn" id="debug-btn" title="Debug Panel (D)">
             <svg viewBox="0 0 24 24"><path d="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5c-.49 0-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z"/></svg>
           </button>
