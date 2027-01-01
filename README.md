@@ -104,6 +104,7 @@ cd fla-viewer
 npm install
 npm run dev            # dev server on http://localhost:3000
 npm run build          # type-check and build to dist/
+npm run build:relative # same, with relative asset paths: dist/ runs from any folder
 npm run preview        # serve the build
 ```
 

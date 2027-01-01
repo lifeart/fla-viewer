@@ -1502,6 +1502,36 @@ describe('main.ts', () => {
       // Video controls should be hidden for single frame
       const videoControls = document.getElementById('video-controls')!;
       expect(videoControls.classList.contains('hidden')).toBe(true);
+
+      // Export is still offered, limited to a PNG or SVG of the one frame.
+      expect(document.getElementById('download-btn')!.classList.contains('hidden')).toBe(false);
+      const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="export-format"]'));
+      const enabled = radios.filter((r) => !r.disabled).map((r) => r.value).sort();
+      expect(enabled).toEqual(['png-frame', 'svg']);
+      // MP4 was checked by default; the selection moves to an available format.
+      expect(radios.find((r) => r.checked)?.value).toBe('png-frame');
+    });
+
+    it('offers every export format again after loading an animation', async () => {
+      new FLAViewerApp();
+      const drop = async (file: File) => {
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(file);
+        document.getElementById('drop-zone')!.dispatchEvent(
+          new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }),
+        );
+        await new Promise(resolve => setTimeout(resolve, 500));
+      };
+      const singleZip = new JSZip();
+      singleZip.file('DOMDocument.xml', `<?xml version="1.0" encoding="UTF-8"?>
+<DOMDocument width="550" height="400" frameRate="24"><timelines><DOMTimeline name="Scene 1"><layers>
+<DOMLayer name="Layer 1"><frames><DOMFrame index="0" duration="1"><elements/></DOMFrame></frames></DOMLayer>
+</layers></DOMTimeline></timelines></DOMDocument>`);
+      await drop(new File([await singleZip.generateAsync({ type: 'blob' })], 'single.fla'));
+      await drop(await createMinimalFlaZip()); // 5 frames
+
+      const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="export-format"]'));
+      expect(radios.every((r) => !r.disabled)).toBe(true);
     });
   });
 
