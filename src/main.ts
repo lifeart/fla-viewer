@@ -1,7 +1,8 @@
 import { FLAParser } from './fla-parser';
 import { FLAPlayer } from './player';
-import { exportVideo, downloadBlob, isWebCodecsSupported, exportPNGSequence, exportSingleFrame, exportSpriteSheet, exportGIF, exportWebM, exportSVG } from './video-exporter';
+import { exportVideo, downloadBlob, exportPNGSequence, exportSingleFrame, exportSpriteSheet, exportGIF, exportWebM, exportSVG } from './video-exporter';
 import { generateSampleFLA } from './sample-generator';
+import { availableExportFormats, detectExportCapabilities, type ExportFormat } from './export-formats';
 import { readDirectoryEntry, type XFLFolderEntry } from './xfl-folder';
 import { setEdgeDecoderDebug, setImplicitMoveToAfterClose, setEdgeSplittingOnStyleChange } from './edge-decoder';
 import type { PlayerState, FLADocument, DisplayElement, Symbol } from './types';
@@ -1152,13 +1153,12 @@ export class FLAViewerApp {
         this.sceneControls?.classList.add('hidden');
       }
 
-      // Show download button if WebCodecs supported and has multiple frames
+      // Export is always offered once a file is loaded: a single frame can
+      // still be saved as PNG/SVG, and only MP4/WebM need WebCodecs. The
+      // dialog disables the formats this document or browser can't do.
       this.currentFileName = file.name.replace(/\.(fla|xfl)$/i, '');
-      if (isWebCodecsSupported() && hasMultipleFrames) {
-        this.downloadBtn.classList.remove('hidden');
-      } else {
-        this.downloadBtn.classList.add('hidden');
-      }
+      this.updateExportFormats(hasMultipleFrames);
+      this.downloadBtn.classList.remove('hidden');
 
       // Reset follow camera state for new file
       this.followCameraCheckbox.checked = false;
@@ -1240,6 +1240,28 @@ export class FLAViewerApp {
     this.exportProgress.style.display = 'none';
     this.exportHeader.textContent = 'Export';
     this.exportModal.classList.add('active');
+  }
+
+  /**
+   * Enable only the export formats that work for the loaded document in this
+   * browser. If the selected format is no longer available, select the first
+   * one that is, so the Export button never starts an export that can't run.
+   */
+  private updateExportFormats(multipleFrames: boolean): void {
+    const available = availableExportFormats(multipleFrames, detectExportCapabilities());
+    const radios = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[name="export-format"]')
+    );
+    for (const radio of radios) {
+      const enabled = available.has(radio.value as ExportFormat);
+      radio.disabled = !enabled;
+      radio.closest('.export-format-option')?.classList.toggle('unavailable', !enabled);
+    }
+    const checked = radios.find((r) => r.checked);
+    if (!checked || checked.disabled) {
+      const first = radios.find((r) => !r.disabled);
+      if (first) first.checked = true;
+    }
   }
 
   private hideExportModal(): void {

@@ -1263,6 +1263,17 @@
       border-color: var(--accent);
     }
 
+    /* A format this document or browser can't export (e.g. video for a
+       single frame, or MP4/WebM without WebCodecs). */
+    .export-format-option.unavailable {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .export-format-option.unavailable:hover {
+      border-color: var(--border-color);
+    }
+
     .export-format-option:has(input:checked) {
       border-color: var(--accent);
       background: rgba(0, 122, 255, 0.1);
