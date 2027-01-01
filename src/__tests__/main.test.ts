@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import JSZip from 'jszip';
 import { FLAViewerApp } from '../main';
 import { FLAPlayer } from '../player';
+import indexHtml from '../../index.html?raw';
+import { createLibraryFla } from './library-fixtures';
 
 // Helper to create a minimal FLA zip file
 async function createMinimalFlaZip(): Promise<File> {
@@ -1805,6 +1807,101 @@ describe('main.ts', () => {
       const viewer = document.getElementById('viewer');
       expect(viewer).not.toBeNull();
       // Just verify no error is thrown - dvh support varies by browser
+    });
+  });
+  describe('library panel', () => {
+    let container: HTMLElement;
+
+    beforeEach(() => {
+      container = createAppDOM();
+      // Add the real library button and panel from index.html.
+      const page = new DOMParser().parseFromString(indexHtml, 'text/html');
+      container.append(
+        document.importNode(page.getElementById('library-btn')!, true),
+        document.importNode(page.getElementById('library-panel')!, true),
+      );
+    });
+
+    afterEach(() => {
+      container.remove();
+    });
+
+    async function loadLibraryFile(): Promise<void> {
+      new FLAViewerApp();
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(await createLibraryFla());
+      document.getElementById('drop-zone')!.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }));
+      await vi.waitFor(() => expect(document.getElementById('viewer')!.classList.contains('active')).toBe(true),
+        { timeout: 5000 });
+    }
+
+    const names = () => [...document.querySelectorAll<HTMLElement>('#library-panel .library-item')]
+      .map((row) => row.dataset.name);
+
+    it('opens from the button with the loaded file\'s library', async () => {
+      await loadLibraryFile();
+      const btn = document.getElementById('library-btn')!;
+      const libraryPanel = document.getElementById('library-panel')!;
+      expect(libraryPanel.classList.contains('active')).toBe(false);
+
+      btn.click();
+      expect(libraryPanel.classList.contains('active')).toBe(true);
+      expect(btn.classList.contains('active')).toBe(true);
+      expect(names()).toEqual(['Art/Box', 'Btn', 'Clip', 'Empty', 'Far', 'Sliced', 'Wrapper', 'pixel.png']);
+
+      btn.click();
+      expect(libraryPanel.classList.contains('active')).toBe(false);
+      expect(btn.classList.contains('active')).toBe(false);
+    });
+
+    it('toggles with the L key, but not while typing in the search box', async () => {
+      await loadLibraryFile();
+      const libraryPanel = document.getElementById('library-panel')!;
+      const open = new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true });
+      document.dispatchEvent(open);
+      expect(libraryPanel.classList.contains('active')).toBe(true);
+      // The panel focuses its search box; the key must not also type into it.
+      expect(open.defaultPrevented).toBe(true);
+
+      const search = libraryPanel.querySelector<HTMLInputElement>('.library-search')!;
+      search.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(libraryPanel.classList.contains('active')).toBe(true);
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', bubbles: true }));
+      expect(libraryPanel.classList.contains('active')).toBe(false);
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));
+      expect(libraryPanel.classList.contains('active')).toBe(false);
+    });
+
+    it('leaves Space and other keys to the panel\'s own rows and buttons', async () => {
+      await loadLibraryFile();
+      document.getElementById('library-btn')!.click();
+      const row = document.querySelector<HTMLElement>('#library-panel .library-item')!;
+      const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+      // The stage loops on its own, so watch the Space handler rather than the player.
+      const togglePlay = vi.spyOn(FLAViewerApp.prototype as unknown as { togglePlay: () => void }, 'togglePlay');
+      row.dispatchEvent(space);
+      // The row selected itself instead of the stage toggling playback.
+      await vi.waitFor(() => expect(document.querySelector('#library-panel .library-item.selected')).not.toBeNull());
+      expect(togglePlay).not.toHaveBeenCalled();
+      // Outside the panel, Space still toggles playback.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+      // (Apps from earlier tests still listen too, so count at least one call.)
+      expect(togglePlay).toHaveBeenCalled();
+      togglePlay.mockRestore();
+
+      // D typed on a row does not open the debug panel.
+      document.querySelector<HTMLElement>('#library-panel .library-item')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true }));
+      expect(document.getElementById('debug-panel')!.classList.contains('active')).toBe(false);
+    });
+
+    it('does nothing before a file is loaded', () => {
+      new FLAViewerApp();
+      document.getElementById('library-btn')!.click();
+      expect(document.getElementById('library-panel')!.classList.contains('active')).toBe(false);
     });
   });
 });

@@ -605,7 +605,11 @@ export class FLARenderer {
     return result;
   }
 
-  async setDocument(doc: FLADocument, skipResize: boolean = false): Promise<void> {
+  /**
+   * `precomputePaths: false` skips warming the path cache for every shape in
+   * the library, for short-lived renderers that draw only part of it.
+   */
+  async setDocument(doc: FLADocument, skipResize: boolean = false, precomputePaths: boolean = true): Promise<void> {
     this.doc = doc;
     this.dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
 
@@ -635,7 +639,7 @@ export class FLARenderer {
     }
 
     // Pre-compute shape paths asynchronously to warm up cache
-    this.precomputeShapePaths(doc);
+    if (precomputePaths) this.precomputeShapePaths(doc);
   }
 
   // Collect all fonts used in the document and preload them
