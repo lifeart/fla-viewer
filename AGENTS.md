@@ -487,8 +487,8 @@ toggles (debug panel), export (MP4, WebM, GIF, PNG, SVG, sprite sheet), variable
 strokes and the Vitest suite. What is still open:
 
 - [ ] **Scripts**: only timeline commands and simple mouse handlers run (see "Frame scripts and
-  buttons" below); binary FLAs other than the Flash MX 2004 record layout keep no scripts, and
-  binary instance scripts (`on()` on a button) are not read
+  buttons" below); binary FLAs other than Flash MX and MX 2004 keep no scripts, and binary
+  instance scripts (`on()` on a button) are not read
 - [ ] **Web Worker parsing**: parsing runs on the main thread and blocks the UI on large files
 - [ ] **Symbol caching**: only `cacheAsBitmap` instances are cached; static symbols are redrawn
 - [ ] **Timeline UI**: keyframe markers, layer thumbnails, onion skinning
@@ -1127,8 +1127,8 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   after the frame record's label (`src/binary-frame-scripts.ts`). A script is attributed to its
   keyframe by byte range, or without a timeline walk to the layer whose record follows it.
   Flash MX (JPEXS `v1-ui-mx.fla`) writes the same record with 8-bit strings (`<u8 len>` or
-  `FF <u16 len>`), but its layers aren't read yet, so its scripts aren't attached. Other binary
-  versions are unverified.
+  `FF <u16 len>`, `readAnsiStringAt`), and its layers and keyframes are read (see the timeline
+  walker below), so its scripts land on their keyframes. Flash 5 and older are unverified.
 
 ### Pre-CS5 binary FLA (issue #8)
 - Binary FLAs are **OLE2 / MS Compound File Binary** (magic `D0 CF 11 E0 A1 B1 1A E1`), not
@@ -1152,6 +1152,16 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   00 00 00 FF FF FF FF`), an 8-bit `<u8 len>` name, then `u32 media_ref` (JPEXS `v1-ui-mx.fla`,
   `f5-smartclips.fla`, `f5_template.fla`). Reading the placeholder sent every placement to
   Symbol 1, which then held copies of itself and froze the tab.
+- **Flash MX layers and keyframes.** Layer names are 8-bit `<u8 len>` strings (layer schema 10;
+  `extractLayerRecords` tries them only when a stream has no UTF-16 layer name). The structural
+  walker (`decodeStreamTimeline`) accepts layer schema 10. MX frames are frame_schema 22, laid
+  out like Flash 8's except that the label (field_250) is written at 22 too, the timeline
+  sub-object's string (the frame script, for format type 1) is written whatever its type id, and
+  one more string (always empty so far) follows the sub-object. The label becomes `Frame.label`
+  (a `//` prefix is read as a comment, as Flash 5/MX had no label types: inferred). Checked on
+  `v1-ui-mx.fla` against JPEXS's CS6 resave of it (`components/v1-ui/`): layers, spans, labels
+  and scripts of the multi-frame skins (`fcb_states`, push button states) match. Single-keyframe
+  streams still take the fallback path (one frame, scripts joined per layer).
 - **Symbol cycles** (`src/symbol-cycles.ts`): both parse paths drop any placement that would make
   a symbol contain itself (Flash can't save one, so it is a misread or malformed file) and warn.
   A symbol holding several copies of itself makes every recursive walk branch at each level,

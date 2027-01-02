@@ -37,6 +37,21 @@ describe('binary FLA frame scripts', () => {
     expect(scripts[0].offset).toBe(3);
   });
 
+  it('reads Flash MX 8-bit labels and scripts, including the long form', () => {
+    const ansi = (t: string) => (t.length < 0xff
+      ? [t.length, ...[...t].map((c) => c.charCodeAt(0))]
+      : [0xff, t.length & 0xff, t.length >> 8, ...[...t].map((c) => c.charCodeAt(0))]);
+    const mxRecord = (label: string, script: string) => [
+      0xff, 0xff, 0xff, 0x3f, 0xff, 0xff,
+      ...ansi(label),
+      0x01, 0, 0, 0, 0x01, 0, 0, 0, 0x11, 0x1d, 0, 0, 0, 0, 0, 0,
+      ...ansi(script),
+    ];
+    const long = `#initclip 1\r\n${'x'.repeat(400)}\r\n#endinitclip`;
+    const data = new Uint8Array([...mxRecord('up', 'stop();'), 7, ...mxRecord('', long), ...mxRecord('down', '')]);
+    expect(scanFrameScripts(data).map((s) => s.script)).toEqual(['stop();', long]);
+  });
+
   it('assigns scripts to the layer whose record follows them', () => {
     const byLayer = scriptsByLayer([{ offset: 10, script: 'a' }, { offset: 50, script: 'b' }, { offset: 60, script: 'c' }], [40, 100]);
     expect([...byLayer]).toEqual([[0, 'a'], [1, 'b\nc']]);

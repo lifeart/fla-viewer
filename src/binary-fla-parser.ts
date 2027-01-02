@@ -824,6 +824,13 @@ function buildAttributedLayers(
         frame.tweenType = 'motion';
         frame.acceleration = kf.acceleration ?? 0;
       }
+      if (kf.label) {
+        // Flash MX and earlier have no separate comment type: a label that
+        // starts with "//" is a comment.
+        const isComment = kf.label.startsWith('//');
+        frame.label = isComment ? kf.label.slice(2).trim() : kf.label;
+        frame.labelType = isComment ? 'comment' : 'name';
+      }
       const sound = kf.soundRef ? sounds.get(kf.soundRef) : undefined;
       if (sound) {
         // The sync mode is not decoded from the binary frame record; 'event'

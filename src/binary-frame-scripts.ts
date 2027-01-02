@@ -8,11 +8,15 @@
  *   ?? 00 00 00  01 00 00 00  ?? ?? ?? ??  00 00 00 00
  *   <script: FF FE FF len UTF-16 (len FF + u16 for long scripts)>
  *
+ * Flash MX (JPEXS's v1-ui-mx.fla) writes the same record with 8-bit strings
+ * (`<u8 len>`, or `FF <u16 len>` for long scripts) in place of both Flash
+ * strings; a record uses one form for both.
+ *
  * The label half is what `scanFrameLabels` in binary-native-timeline matches.
  * Other Flash versions may lay the record out differently; a record that does
  * not match is skipped, so those files simply keep no scripts.
  */
-import { readStrictFlashStringAt } from './binary-flash-string';
+import { readAnsiStringAt, readStrictFlashStringAt, type FlashString } from './binary-flash-string';
 
 export interface BinaryFrameScript {
   /** Offset of the frame record in the stream. */
@@ -20,25 +24,42 @@ export interface BinaryFrameScript {
   script: string;
 }
 
-const HEAD: [number, number][] = [[0, 0xff], [1, 0xff], [2, 0xff], [3, 0x3f], [6, 0xff], [7, 0xfe], [8, 0xff]];
+const HEAD = [0xff, 0xff, 0xff, 0x3f];
 const MIDDLE = [0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00];
+
+type StringReader = (data: Uint8Array, pos: number, long: boolean) => FlashString | null;
+
+// Flash MX 2004 and later: UTF-16 Flash strings.
+const readUtf16: StringReader = (data, pos, long) =>
+  readStrictFlashStringAt(data, pos, long
+    ? { allowEmpty: true, allowExtended: true, maxChars: 65535 }
+    : { allowEmpty: true, maxChars: 255 });
+
+// Flash MX: 8-bit strings. A label is one line; a script may span many.
+const readAnsi: StringReader = (data, pos, long) =>
+  readAnsiStringAt(data, pos, long
+    ? { allowEmpty: true, allowLong: true, allowLineBreaks: true }
+    : { allowEmpty: true, maxChars: 254 });
 
 /** Every non-empty frame script in a `Page N` / `Symbol N` stream, in stream order. */
 export function scanFrameScripts(data: Uint8Array): BinaryFrameScript[] {
   const scripts: BinaryFrameScript[] = [];
   for (let i = 0; i + 12 <= data.length; i++) {
-    if (HEAD.some(([pos, value]) => data[i + pos] !== value)) continue;
-    const label = readStrictFlashStringAt(data, i + 6, { allowEmpty: true, maxChars: 255 });
-    if (!label) continue;
-    const mid = label.end;
-    if (mid + 16 > data.length) continue;
-    if (MIDDLE.some((value, j) => data[mid + 1 + j] !== value)) continue;
-    if (data[mid + 12] | data[mid + 13] | data[mid + 14] | data[mid + 15]) continue;
-    const script = readStrictFlashStringAt(data, mid + 16, { allowEmpty: true, allowExtended: true, maxChars: 65535 });
-    if (!script) continue;
-    const text = script.value.trim();
-    if (text) scripts.push({ offset: i, script: text });
-    i = script.end - 1;
+    if (HEAD.some((value, j) => data[i + j] !== value)) continue;
+    for (const read of [readUtf16, readAnsi]) {
+      const label = read(data, i + 6, false);
+      if (!label) continue;
+      const mid = label.end;
+      if (mid + 16 > data.length) continue;
+      if (MIDDLE.some((value, j) => data[mid + 1 + j] !== value)) continue;
+      if (data[mid + 12] | data[mid + 13] | data[mid + 14] | data[mid + 15]) continue;
+      const script = read(data, mid + 16, true);
+      if (!script) continue;
+      const text = script.value.trim();
+      if (text) scripts.push({ offset: i, script: text });
+      i = script.end - 1;
+      break;
+    }
   }
   return scripts;
 }

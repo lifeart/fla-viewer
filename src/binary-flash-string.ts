@@ -149,3 +149,58 @@ export function decodeRawUtf16UntilNull(
   }
   return { value, end: Math.min(i + 2, data.length) };
 }
+
+const ansi = new TextDecoder('windows-1252');
+
+export interface ReadAnsiStringOptions {
+  /** Accept a zero-length string (default false). */
+  allowEmpty?: boolean;
+  /** Read `FF <u16 len>` as a long string (default false: 0xFF is a length). */
+  allowLong?: boolean;
+  /** Reject strings longer than this many bytes. */
+  maxChars?: number;
+  /** Accept tab, CR and LF in the text (default false: no control bytes at all). */
+  allowLineBreaks?: boolean;
+}
+
+/**
+ * Read a Flash MX (and Flash 5) 8-bit string at `pos`: `<u8 len> <len bytes>`,
+ * or `FF <u16 len> <len bytes>` for long ones, in the Windows ANSI code page.
+ * Flash MX 2004 moved to the UTF-16 form above. Returns null when the string
+ * runs past `data`, is too long, is empty (unless allowed) or holds control
+ * bytes (NUL always; tab/CR/LF only with `allowLineBreaks`).
+ */
+export function readAnsiStringAt(
+  data: Uint8Array,
+  pos: number,
+  opts: ReadAnsiStringOptions = {}
+): FlashString | null {
+  if (pos < 0 || pos >= data.length) return null;
+  let len = data[pos];
+  let textStart = pos + 1;
+  let extended = false;
+  if (len === 0xff && opts.allowLong) {
+    if (pos + 3 > data.length) return null;
+    len = data[pos + 1] | (data[pos + 2] << 8);
+    textStart = pos + 3;
+    extended = true;
+  }
+  const end = textStart + len;
+  if (end > data.length) return null;
+  if (len === 0 && !opts.allowEmpty) return null;
+  if (opts.maxChars !== undefined && len > opts.maxChars) return null;
+  for (let i = textStart; i < end; i++) {
+    const b = data[i];
+    if (b >= 0x20) continue;
+    if (opts.allowLineBreaks && (b === 0x09 || b === 0x0a || b === 0x0d)) continue;
+    return null;
+  }
+  return {
+    value: ansi.decode(data.subarray(textStart, end)),
+    start: pos,
+    textStart,
+    end,
+    charLength: len,
+    extended,
+  };
+}

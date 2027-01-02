@@ -10,6 +10,8 @@ import {
 // exercises the FULL parser → attribution pipeline (see the end-to-end test).
 import timelineFlaUrl from './fixtures/binary-timeline.fla?url';
 import { parseBinaryFLA } from '../binary-fla-parser';
+import { scanFrameScripts } from '../binary-frame-scripts';
+import { extractLayers } from '../binary-fla-structure';
 
 async function loadTimelineFla(): Promise<Uint8Array> {
   const res = await fetch(timelineFlaUrl);
@@ -92,7 +94,18 @@ function shapeBody(): number[] {
  * (NEWCLASS for the first, back-ref afterwards), since the archive registers
  * CPicShape on first use.
  */
-function frameBody(span: number, childTag: number[]): number[] {
+/** Flash MX 8-bit string: <u8 len> <bytes>. */
+function ansiStr(s: string): number[] {
+  return [s.length, ...s.split('').map((c) => c.charCodeAt(0))];
+}
+
+/** Frame label and script for a Flash MX (frame_schema 22) frame. */
+interface MxFrame {
+  label: string;
+  script: string;
+}
+
+function frameBody(span: number, childTag: number[], mx?: MxFrame): number[] {
   const out: number[] = [];
   // CPicObj base: schema 2, flags 0, children list (one CPicShape) then NULL.
   out.push(...u8(2, 0));
@@ -104,18 +117,28 @@ function frameBody(span: number, childTag: number[]): number[] {
   out.push(...u8(2)); // shape_schema
   out.push(...u32(0x10000), ...u32(0), ...u32(0), ...u32(0x10000), ...u32(0), ...u32(0));
   out.push(...shapeData(5));
-  // CPicFrame tail, frame_schema 19.
-  const fs = 19;
+  // CPicFrame tail, frame_schema 19 (22 for Flash MX).
+  const fs = mx ? 22 : 19;
   out.push(...u8(fs));
   out.push(...u16(span)); // field_18c = SPAN
   out.push(...u16(0)); // field_188 (fs>2)
   out.push(...s16(0)); // field_190 (fs>1)
   out.push(...u16(0)); // sound (fs>4)
   out.push(...u16(0)); // entry count = 0 (fs>5)
-  out.push(...u16(0), ...u8(0), ...u32(0), ...s32(0)); // fs>6 block
-  out.push(...u16(0)); // field_248 (fs>7)
-  // fs>=19 timeline sub-object FUN_8facd0: type_id=0, format_type=2 (no extra).
-  out.push(...u32(0), ...u32(2));
+  // fs>6 block, then field_248 (fs>7). Real MX frames have 0x3FFFFFFF and
+  // 0xFFFF in the last two, which the frame-script scanner keys on.
+  out.push(...u16(0), ...u8(0), ...u32(0), ...s32(mx ? 0x3fffffff : 0));
+  out.push(...u16(mx ? 0xffff : 0));
+  if (mx) {
+    // Laid out as in JPEXS's v1-ui-mx.fla: label, then the sub-object with
+    // type_id 1, format_type 1, tl_init, no ids and the script, then an empty string.
+    out.push(...ansiStr(mx.label));
+    out.push(...u32(1), ...u32(1), ...u32(0x1d11), ...u32(0), ...ansiStr(mx.script));
+    out.push(...ansiStr(''));
+  } else {
+    // fs>=19 timeline sub-object FUN_8facd0: type_id=0, format_type=2 (no extra).
+    out.push(...u32(0), ...u32(2));
+  }
   // fs>10 post-timeline fields.
   out.push(...u32(0), ...u32(0)); // f258, f25c
   out.push(...u32(0)); // f254 (fs>11)
@@ -123,6 +146,7 @@ function frameBody(span: number, childTag: number[]): number[] {
   out.push(...u32(0)); // f1e4 (fs>13)
   out.push(...u16(0)); // oblist ReadObject null (fs>14)
   // fs>15 cstring only when fs>=23 (skipped); fs>19/20/22/24 skipped for fs=19.
+  if (mx) out.push(...u32(1), ...u32(0), ...u32(0)); // f294 (fs>19), f24c (fs>20), f264 (fs>=22)
   return out;
 }
 
@@ -134,7 +158,7 @@ function frameBody(span: number, childTag: number[]): number[] {
  * first frame's child). So later frames back-ref CPicFrame at idx 5 and later
  * shape children back-ref CPicShape at idx 7.
  */
-function streamBytes(layerName: string, spans: number[]): Uint8Array {
+function streamBytes(layerName: string, spans: number[], mxFrames?: MxFrame[]): Uint8Array {
   const out: number[] = [];
   out.push(0x01); // root header
   out.push(...classDecl('CPicPage', 1)); // combined idx 1/2
@@ -146,13 +170,13 @@ function streamBytes(layerName: string, spans: number[]): Uint8Array {
     out.push(...(i === 0 ? classDecl('CPicFrame', 1) : backref(5)));
     // CPicShape child: NEWCLASS (idx 7/8) for the first, back-ref afterwards.
     const childTag = i === 0 ? classDecl('CPicShape', 1) : backref(7);
-    out.push(...frameBody(span, childTag));
+    out.push(...frameBody(span, childTag, mxFrames?.[i]));
   });
   out.push(...NULL_TAG); // end layer children
   out.push(...INT_MIN, ...INT_MIN); // layer point
-  // Layer tail, schema 11.
-  out.push(...u8(11)); // layer_schema
-  out.push(...flashStr(layerName));
+  // Layer tail, schema 11 (10 with an 8-bit name for Flash MX).
+  out.push(...u8(mxFrames ? 10 : 11)); // layer_schema
+  out.push(...(mxFrames ? ansiStr(layerName) : flashStr(layerName)));
   out.push(...u8(0), ...u8(0), ...u8(0)); // current=0, locked=0, hidden=0
   out.push(...u32(0xffffffff)); // color (schema>=5)
   out.push(...u32(0), ...u32(0)); // field_8c/90 (schema>=6)
@@ -218,6 +242,40 @@ describe('binary-timeline-decoder: decodeStreamTimeline', () => {
     const rnd = new Uint8Array(200);
     for (let i = 0; i < rnd.length; i++) rnd[i] = (i * 37 + 11) & 0xff;
     expect(() => decodeStreamTimeline(rnd)).not.toThrow();
+  });
+});
+
+describe('binary-timeline-decoder: Flash MX (layer schema 10, frame schema 22)', () => {
+  const frames: MxFrame[] = [
+    { label: 'up', script: 'stop();' },
+    { label: 'over', script: '' },
+    { label: '', script: 'gotoAndPlay("up");' },
+  ];
+
+  it('decodes keyframes, spans and labels', () => {
+    const tl = decodeStreamTimeline(streamBytes('states', [1, 2, 1], frames))!;
+    expect(tl).not.toBeNull();
+    expect(tl.layers[0].name).toBe('states');
+    expect(tl.layers[0].schema).toBe(10);
+    expect(tl.layers[0].keyframes.map((k) => [k.startIndex, k.duration, k.label])).toEqual([
+      [0, 1, 'up'],
+      [1, 2, 'over'],
+      [3, 1, undefined],
+    ]);
+    expect(tl.totalFrames).toBe(4);
+  });
+
+  it('finds the 8-bit frame scripts inside the keyframes they belong to', () => {
+    const data = streamBytes('actions', [1, 1, 1], frames);
+    const keyframes = decodeStreamTimeline(data)!.layers[0].keyframes;
+    const scripts = scanFrameScripts(data);
+    expect(scripts.map((s) => s.script)).toEqual(['stop();', 'gotoAndPlay("up");']);
+    const owner = (offset: number) => keyframes.findIndex((k) => offset >= k.bodyStart && offset < k.bodyEnd);
+    expect(scripts.map((s) => owner(s.offset))).toEqual([0, 2]);
+  });
+
+  it('reads the 8-bit layer name', () => {
+    expect(extractLayers(streamBytes('labels', [1, 1], frames)).map((l) => l.name)).toEqual(['labels']);
   });
 });
 
