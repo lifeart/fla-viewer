@@ -102,7 +102,16 @@ function matchesAt(hay: Uint8Array, needle: Uint8Array, at: number): boolean {
  * complete layer stack while only reading fields whose layout is documented.
  */
 export function extractLayers(streamData: Uint8Array): BinaryLayerInfo[] {
-  const layers: BinaryLayerInfo[] = [];
+  return extractLayerRecords(streamData).map((record) => record.layer);
+}
+
+/**
+ * {@link extractLayers} with the stream offset of each layer's record. A
+ * CPicLayer's frames are written before its name, so a frame's data lies
+ * between the previous layer's record and its own.
+ */
+export function extractLayerRecords(streamData: Uint8Array): { layer: BinaryLayerInfo; offset: number }[] {
+  const layers: { layer: BinaryLayerInfo; offset: number }[] = [];
   const data = streamData;
   let pos = 0;
 
@@ -145,7 +154,7 @@ export function extractLayers(streamData: Uint8Array): BinaryLayerInfo[] {
     if (name.startsWith('Guide: ')) layerType = 'guide';
     else if (FOLDER_NAME.test(name)) layerType = 'folder';
 
-    layers.push({ name, schema, layerType, locked, visible });
+    layers.push({ layer: { name, schema, layerType, locked, visible }, offset: pos });
     // Advance past this layer's name so the same record isn't re-matched.
     pos = nameEnd;
   }

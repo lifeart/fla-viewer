@@ -1,5 +1,6 @@
 import type { FLADocument, PlayerState, FrameSound, SoundItem } from './types';
 import { FLARenderer } from './renderer';
+import { MAX_SCRIPT_RENDER_ROUNDS, ScriptRuntime, documentHasScripts, type RootTimelineControl } from './script-runtime';
 
 interface StreamSound {
   sound: FrameSound;
@@ -51,6 +52,24 @@ export class FLAPlayer {
   // past their keyframe, and different layers can each carry a sound).
   private activeSounds: ActiveSound[] = [];
 
+  // Frame scripts (see script-runtime.ts). Null when the document has none.
+  private scriptRuntime: ScriptRuntime | null = null;
+  private scriptsEnabled = true;
+  // The main timeline is held by a script's stop() (movie clips keep playing).
+  private rootStopped = false;
+  // The main timeline was moved by the user, so the frame's script runs when playback starts there.
+  private pendingEntry = true;
+  // A script asked to play while playback was paused.
+  private playRequested = false;
+  private readonly rootControl: RootTimelineControl = {
+    getScene: () => this.state.currentScene,
+    getFrame: () => this.state.currentFrame,
+    goTo: (scene, frame) => this.scriptGoTo(scene, frame),
+    isStopped: () => this.rootStopped,
+    setStopped: (stopped) => { this.rootStopped = stopped; },
+    requestPlay: () => { if (!this.state.playing) this.playRequested = true; },
+  };
+
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new FLARenderer(canvas);
     // Let the renderer ask for a repaint when an embedded video frame decodes
@@ -69,6 +88,14 @@ export class FLAPlayer {
     this.stopAudio();
 
     this.doc = doc;
+    // Buttons respond to the mouse (Over/Down) even without scripts.
+    const interactive = documentHasScripts(doc) || [...doc.symbols.values()].some((symbol) => symbol.symbolType === 'button');
+    this.scriptRuntime = interactive ? new ScriptRuntime(doc, this.renderer, this.rootControl) : null;
+    this.renderer.setScriptTracking(interactive);
+    this.renderer.setButtonPointer(undefined, undefined);
+    this.rootStopped = false;
+    this.pendingEntry = true;
+    this.playRequested = false;
 
     // Wait for renderer to set up document (including font preloading)
     await this.renderer.setDocument(doc);
@@ -148,9 +175,116 @@ export class FLAPlayer {
     this.state.playing = true;
     this.lastFrameTime = performance.now();
     this.renderer.setPlaying(true);
+    const runtime = this.activeRuntime();
+    if (runtime && this.pendingEntry) {
+      // Playback starts on a frame the user moved to: its script runs, as
+      // when Flash Player enters it.
+      this.pendingEntry = false;
+      this.playRequested = false;
+      if (runtime.runRootFrame()) this.renderAfterScripts(runtime);
+    }
+    this.pendingEntry = false;
     this.startAudio();
     this.animate();
     this.notifyStateChange();
+  }
+
+  private activeRuntime(): ScriptRuntime | null {
+    return this.scriptsEnabled ? this.scriptRuntime : null;
+  }
+
+  /** Whether frame scripts and button handlers run (on by default). */
+  setScriptsEnabled(enabled: boolean): void {
+    this.scriptsEnabled = enabled;
+    this.renderer.setScriptTracking(enabled && this.scriptRuntime !== null);
+    this.rootStopped = false;
+    this.scriptRuntime?.resetPointer();
+    this.render();
+    this.notifyStateChange();
+  }
+
+  getScriptsEnabled(): boolean {
+    return this.scriptsEnabled;
+  }
+
+  /** Whether the document has frame or button scripts. */
+  hasScripts(): boolean {
+    return this.doc !== null && documentHasScripts(this.doc);
+  }
+
+  /** True while a script's stop() holds the main timeline. */
+  isStoppedByScript(): boolean {
+    return this.scriptsEnabled && this.rootStopped;
+  }
+
+  /** Statements in the document's scripts that are not run. */
+  getSkippedScriptStatements(): { where: string; statement: string }[] {
+    return this.scriptRuntime?.skippedStatements() ?? [];
+  }
+
+  // A script moved the main timeline (no reset of movie clips, as in Flash).
+  private scriptGoTo(scene: number, frame: number): void {
+    if (scene !== this.state.currentScene) this.switchToScene(scene);
+    this.state.currentFrame = Math.max(0, Math.min(frame, this.state.totalFrames - 1));
+    this.state.globalFrame = (this.sceneFrameOffsets[this.state.currentScene] ?? 0) + this.state.currentFrame;
+    this.stopFrameLockedSounds();
+    if (this.state.playing) this.startSoundsAtFrame(this.state.currentFrame);
+  }
+
+  // After scripts changed something: draw again, run the scripts of clips that
+  // appeared, and start playback if a script asked to play.
+  private renderAfterScripts(runtime: ScriptRuntime): void {
+    let changed = true;
+    for (let round = 0; changed && round < MAX_SCRIPT_RENDER_ROUNDS; round++) {
+      this.render();
+      changed = runtime.runCreatedClips();
+    }
+    if (this.playRequested) {
+      this.playRequested = false;
+      this.play();
+    }
+  }
+
+  // ── Mouse input for buttons (called by the UI with client coordinates) ──
+
+  /** Returns true when the pointer is over a button or a clip with a handler. */
+  pointerMove(clientX: number, clientY: number): boolean {
+    const runtime = this.activeRuntime();
+    if (!runtime) return false;
+    const { redraw, clickable } = runtime.pointerMove(clientX, clientY);
+    if (redraw) this.afterPointer(runtime);
+    return clickable;
+  }
+
+  /** Returns true when the press landed on a button or a clip with a handler. */
+  pointerDown(clientX: number, clientY: number): boolean {
+    const runtime = this.activeRuntime();
+    if (!runtime) return false;
+    const { handled, redraw } = runtime.pointerDown(clientX, clientY);
+    if (redraw) this.afterPointer(runtime);
+    return handled;
+  }
+
+  pointerUp(clientX: number, clientY: number): void {
+    const runtime = this.activeRuntime();
+    if (runtime?.pointerUp(clientX, clientY)) this.afterPointer(runtime);
+  }
+
+  pointerLeave(): void {
+    const runtime = this.activeRuntime();
+    if (runtime?.pointerLeave()) this.afterPointer(runtime);
+  }
+
+  private afterPointer(runtime: ScriptRuntime): void {
+    this.renderAfterScripts(runtime);
+    this.notifyStateChange();
+  }
+
+  // The user moved the playhead: the script hold is released, and the
+  // frame's script runs when playback starts.
+  private userMoved(): void {
+    this.rootStopped = false;
+    this.pendingEntry = true;
   }
 
   pause(): void {
@@ -180,6 +314,7 @@ export class FLAPlayer {
 
   stop(): void {
     this.pause();
+    this.userMoved();
     this.state.currentFrame = 0;
     this.state.globalFrame = 0;
     // Reset to first scene
@@ -356,6 +491,7 @@ export class FLAPlayer {
 
   nextFrame(): void {
     this.pause();
+    this.userMoved();
     this.state.currentFrame = (this.state.currentFrame + 1) % this.state.totalFrames;
     // Advance MovieClip playheads along with main timeline
     this.renderer.advanceMovieClipPlayheads();
@@ -365,6 +501,7 @@ export class FLAPlayer {
 
   prevFrame(): void {
     this.pause();
+    this.userMoved();
     this.state.currentFrame = (this.state.currentFrame - 1 + this.state.totalFrames) % this.state.totalFrames;
     // Reset MovieClip playheads when going backwards (can't easily reverse independent playheads)
     this.renderer.resetMovieClipPlayheads();
@@ -374,6 +511,7 @@ export class FLAPlayer {
 
   goToFrame(frame: number): void {
     const wasPlaying = this.state.playing;
+    this.userMoved();
 
     // Stop animation loop while seeking
     if (wasPlaying) {
@@ -442,6 +580,7 @@ export class FLAPlayer {
     if (wasPlaying) {
       this.pause();
     }
+    this.userMoved();
 
     this.switchToScene(sceneIndex);
     this.state.currentFrame = 0;
@@ -497,6 +636,50 @@ export class FLAPlayer {
     if (sceneChanged) this.findStreamSounds();
   }
 
+  // Move the main timeline one frame (wrapping into the next scene), with its
+  // movie clips and sounds. Returns whether it entered a frame (for scripts).
+  private advanceRootFrame(onClipEnter?: (key: string) => void): boolean {
+    let entered = true;
+    this.state.currentFrame++;
+    this.state.globalFrame++;
+
+    // Check if we've reached the end of the current scene
+    if (this.state.currentFrame >= this.state.totalFrames) {
+      const previousScene = this.state.currentScene;
+      // Move to next scene or loop back to first scene
+      if (this.state.currentScene < this.state.totalScenes - 1) {
+        // Go to next scene
+        this.switchToScene(this.state.currentScene + 1);
+      } else {
+        // Loop back to first scene
+        this.switchToScene(0);
+        this.state.globalFrame = 0;
+      }
+      // Movie clips still on stage after the wrap keep playing, as in Flash
+      // (a one-frame timeline wraps on every tick). Clips that are not on
+      // the new frame are dropped by the renderer and start over if placed again.
+      if (this.state.currentScene === previousScene) {
+        this.renderer.advanceMovieClipPlayheads(onClipEnter);
+        // A one-frame timeline does not enter its frame again.
+        entered = this.state.totalFrames > 1;
+      }
+      // Stream sounds belong to the frames they span, so they stop at the
+      // wrap; event sounds already playing carry on. Frame 0's sounds then
+      // trigger again, except in a one-frame timeline that just holds (Flash
+      // does not re-enter it, and re-triggering every tick would buzz).
+      if (this.state.currentScene !== previousScene || this.state.totalFrames > 1) {
+        this.stopFrameLockedSounds();
+        this.startSoundsAtFrame(0);
+      }
+    } else {
+      // Advance MovieClip playheads along with main timeline
+      this.renderer.advanceMovieClipPlayheads(onClipEnter);
+      // Sounds keyed later in the timeline start when the playhead gets there.
+      this.startSoundsAtFrame(this.state.currentFrame);
+    }
+    return entered;
+  }
+
   private animate = (): void => {
     if (!this.state.playing) return;
 
@@ -508,43 +691,21 @@ export class FLAPlayer {
 
     if (elapsed >= frameInterval) {
       this.lastFrameTime = now - (elapsed % frameInterval);
-      this.state.currentFrame++;
-      this.state.globalFrame++;
+      const runtime = this.activeRuntime();
+      // Movie clips that moved to a new frame (their scripts run after the render).
+      const enteredClips: string[] = [];
+      const onClipEnter = runtime ? (key: string) => enteredClips.push(key) : undefined;
+      let rootEntered = false;
 
-      // Check if we've reached the end of the current scene
-      if (this.state.currentFrame >= this.state.totalFrames) {
-        const previousScene = this.state.currentScene;
-        // Move to next scene or loop back to first scene
-        if (this.state.currentScene < this.state.totalScenes - 1) {
-          // Go to next scene
-          this.switchToScene(this.state.currentScene + 1);
-        } else {
-          // Loop back to first scene
-          this.switchToScene(0);
-          this.state.globalFrame = 0;
-        }
-        // Movie clips still on stage after the wrap keep playing, as in Flash
-        // (a one-frame timeline wraps on every tick). Clips that are not on
-        // the new frame are dropped by the renderer and start over if placed again.
-        if (this.state.currentScene === previousScene) {
-          this.renderer.advanceMovieClipPlayheads();
-        }
-        // Stream sounds belong to the frames they span, so they stop at the
-        // wrap; event sounds already playing carry on. Frame 0's sounds then
-        // trigger again, except in a one-frame timeline that just holds (Flash
-        // does not re-enter it, and re-triggering every tick would buzz).
-        if (this.state.currentScene !== previousScene || this.state.totalFrames > 1) {
-          this.stopFrameLockedSounds();
-          this.startSoundsAtFrame(0);
-        }
+      if (runtime && this.rootStopped) {
+        // A script's stop() holds the main timeline; movie clips keep playing.
+        this.renderer.advanceMovieClipPlayheads(onClipEnter);
       } else {
-        // Advance MovieClip playheads along with main timeline
-        this.renderer.advanceMovieClipPlayheads();
-        // Sounds keyed later in the timeline start when the playhead gets there.
-        this.startSoundsAtFrame(this.state.currentFrame);
+        rootEntered = this.advanceRootFrame(onClipEnter);
       }
 
       this.render();
+      if (runtime && runtime.runTick(rootEntered, enteredClips)) this.renderAfterScripts(runtime);
       // Keep the sound aligned with the (possibly lagging) rendered frame.
       this.syncAudioToFrame();
       this.notifyStateChange();

@@ -1176,6 +1176,9 @@ export class FLAParser {
 
     // Parse author-time component parameters (Component Inspector)
     const componentParameters = this.parseComponentParameters(el);
+    // AS2 handlers attached to the instance itself (`on (release) { … }`,
+    // `onClipEvent (…) { … }`), saved like a frame action.
+    const instanceScript = el.querySelector(':scope > Actionscript > script')?.textContent?.trim() || undefined;
 
     return {
       type: 'symbol',
@@ -1197,7 +1200,8 @@ export class FLAParser {
       ...(rotationZ !== undefined && { rotationZ }),
       ...(z !== undefined && { z }),
       ...(cacheAsBitmap && { cacheAsBitmap }),
-      ...(componentParameters && { componentParameters })
+      ...(componentParameters && { componentParameters }),
+      ...(instanceScript && { actionScript: instanceScript })
     };
   }
 

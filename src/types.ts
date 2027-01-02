@@ -134,9 +134,10 @@ export interface Frame {
   labelType?: 'name' | 'comment' | 'anchor'; // Type of frame label
   /**
    * Raw ActionScript source attached to this keyframe (the frame action), from
-   * `<DOMFrame><Actionscript><script>`. Captured for tooling (AS code
-   * intelligence); the renderer does not execute it. Instance-level `on()`/`onClipEvent()` handlers live on the
-   * instance, not here.
+   * `<DOMFrame><Actionscript><script>` (binary FLAs: the frame record's script
+   * string). The player runs the timeline commands in it (see
+   * `timeline-script.ts`). Instance-level `on()`/`onClipEvent()` handlers live
+   * on the instance, not here.
    */
   actionScript?: string;
   // Motion tween properties
@@ -224,10 +225,15 @@ export interface SymbolInstance {
   /**
    * Instance name set in the Properties panel — the identifier ActionScript
    * uses to reference this object on the timeline (e.g. `myClip._x`). Absent for
-   * unnamed instances. Captured for tooling (e.g. code completion); the renderer
-   * does not use it.
+   * unnamed instances. Frame scripts address instances by it (`btn.addEventListener`,
+   * `mc.gotoAndStop(2)`).
    */
   name?: string;
+  /**
+   * AS2 script attached to the instance itself (`on (release) { … }`), from the
+   * instance's `<Actionscript><script>`. The player runs its mouse handlers.
+   */
+  actionScript?: string;
   matrix: Matrix;
   transformationPoint: Point;
   centerPoint3D?: Point; // 3D transformation center point
@@ -473,6 +479,25 @@ export interface MovieClipInstanceState {
   isPlaying: boolean;      // Whether this instance is currently playing
   elapsed: number;         // Ticks since the instance appeared (including held ticks)
   stopFrames?: ReadonlySet<number>; // Frames whose script calls stop(); the playhead holds there
+  scriptedTicks?: number;  // Ticks since a script last moved the playhead (unset: never)
+}
+
+/**
+ * A movie clip or button drawn in the last frame, or the main timeline (key
+ * ''), as scripts address it and the mouse hits it.
+ */
+export interface ScriptNode {
+  /** Instance key (the movie clip state key for a clip); '' for the main timeline. */
+  key: string;
+  kind: 'root' | 'movieclip' | 'button';
+  /** Key of the nearest movie clip (or the main timeline) it is drawn in. */
+  parent: string;
+  instance?: SymbolInstance;
+  timeline: Timeline;
+  /** Areas drawn inside it this frame (a button: its hit frame), each with its canvas transform. */
+  hitAreas: { path: Path2D; transform: DOMMatrix; inverse?: DOMMatrix; seq: number }[];
+  /** The areas come from the button's hit frame rather than what was drawn. */
+  hitFromFrame: boolean;
 }
 
 // Filters

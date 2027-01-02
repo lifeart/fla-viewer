@@ -250,6 +250,21 @@ describe('FLAParser linkage and frame scripts', () => {
     expect(doc.timelines[0].layers[0].frames[0].actionScript).toBe('stop();\n  hero._x = 10;');
   });
 
+  it('captures an AS2 script attached to a symbol instance (on handlers)', async () => {
+    const bytes = await zipBytes({
+      'DOMDocument.xml': domDocument(`<DOMSymbolInstance libraryItemName="Btn" symbolType="button" name="b">
+  <matrix><Matrix/></matrix>
+  <Actionscript><script><![CDATA[on (release) {
+  gotoAndPlay(2);
+}]]></script></Actionscript>
+</DOMSymbolInstance>`),
+    });
+    const doc = await new FLAParser().parse(bytes);
+    const [instance] = stageElements(doc);
+    expect(instance).toMatchObject({ type: 'symbol', name: 'b', actionScript: 'on (release) {\n  gotoAndPlay(2);\n}' });
+    expect(doc.timelines[0].layers[0].frames[0].actionScript).toBeUndefined();
+  });
+
   it('leaves actionScript unset for frames without a script or with an empty one', async () => {
     const empty = await zipBytes({
       'DOMDocument.xml': domDocument('', { frameExtra: '<Actionscript><script><![CDATA[  ]]></script></Actionscript>' }),
