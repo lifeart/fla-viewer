@@ -169,6 +169,38 @@ describe('binary-instance-decoder: tryParseInstanceAt', () => {
     expect(tryParseInstanceAt(body, 0, 'CPicSprite', 'class_decl')).toBeNull();
   });
 
+  // Flash MX (and Flash 5) write the real library reference after the
+  // placeholder 1, behind an 8-bit name. Bytes copied from JPEXS's v1-ui-mx.fla.
+  it('reads the Flash MX library reference that follows the placeholder', () => {
+    const tail = [
+      ...u8(0x01, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff), // fixed part
+      ...u8(0), // empty 8-bit name
+      ...u32le(34), // real media_ref
+      ...u8(0x06, 0x01, 0, 0, 0), // what follows in the file (component data)
+    ];
+    const body = new Uint8Array([...placementBody({ matrix: IDENTITY, mediaRef: 1 }), ...tail]);
+    const inst = tryParseInstanceAt(body, 0, 'CPicSprite', 'backref')!;
+    expect(inst.mediaRef).toBe(34);
+    expect(inst.endPos).toBe(body.length - 5);
+  });
+
+  it('reads the MX reference when the fixed part carries other values', () => {
+    // Symbol 1 of v1-ui-mx.fla: `01 00 00 00 00 64 00 00 00 00 FF`, then a name.
+    const tail = [
+      ...u8(0x01, 0, 0, 0, 0, 0x64, 0, 0, 0, 0, 0xff),
+      ...u8(3), ...ascii('abc'),
+      ...u32le(29),
+    ];
+    const body = new Uint8Array([...placementBody({ matrix: IDENTITY, mediaRef: 1 }), ...tail]);
+    expect(tryParseInstanceAt(body, 0, 'CPicSprite', 'backref')!.mediaRef).toBe(29);
+  });
+
+  it('keeps a real media_ref when the bytes after it only look like the MX form', () => {
+    const tail = [...u8(0x01, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0), ...u32le(9)];
+    const body = new Uint8Array([...placementBody({ matrix: IDENTITY, mediaRef: 5 }), ...tail]);
+    expect(tryParseInstanceAt(body, 0, 'CPicSprite', 'backref')!.mediaRef).toBe(5);
+  });
+
   it('rejects truncated input without throwing', () => {
     const body = new Uint8Array(
       placementBody({ matrix: IDENTITY, mediaRef: 1 })

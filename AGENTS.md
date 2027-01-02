@@ -642,6 +642,7 @@ Edge contributions are collected per fill style, then sorted into connected chai
 | `src/symbol-loop.ts` | Graphic symbol loop modes (frame an instance shows) |
 | `src/xfl-folder.ts` | Uncompressed XFL folders |
 | `src/path-utils.ts` | Library path normalization |
+| `src/symbol-cycles.ts` | Drops placements that would make a symbol contain itself (both parsers) |
 | `src/layer-utils.ts` | Layer visibility cascade, mask membership, rig parent lookup (shared by renderer and exporter) |
 | `src/native-camera.ts` | Animate's native camera and layer depth: per-layer stage views and stacking (shared by renderer and SVG exporter) |
 | `src/transform-3d.ts` | CS4+ 3D instances: rotation, document perspective, linearized projection |
@@ -1144,6 +1145,17 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   reference `0x8000|idx` creates a new object and takes ONE more slot; a plain `idx` is a
   reference to an existing object and has no body. Skipping the new-object slot shifts every
   later index (the old reader did this). Synthetic test streams must number slots the same way.
+- **Placement library reference by version** (`tryParseInstanceAt`): Flash MX 2004 writes the
+  real `media_ref` in the placement body. Flash 5, MX and Flash 7/8 write a placeholder `1` there
+  and the real reference after a name: Flash 7/8 as `u32 1, 3×00, s32 -1, FF FE FF <UTF-16 name>,
+  u32 media_ref`; Flash 5/MX as 11 bytes starting `01` and ending `FF` (usually `01 00 00 00
+  00 00 00 FF FF FF FF`), an 8-bit `<u8 len>` name, then `u32 media_ref` (JPEXS `v1-ui-mx.fla`,
+  `f5-smartclips.fla`, `f5_template.fla`). Reading the placeholder sent every placement to
+  Symbol 1, which then held copies of itself and froze the tab.
+- **Symbol cycles** (`src/symbol-cycles.ts`): both parse paths drop any placement that would make
+  a symbol contain itself (Flash can't save one, so it is a misread or malformed file) and warn.
+  A symbol holding several copies of itself makes every recursive walk branch at each level,
+  which the renderer's 50-level depth limits don't stop.
 - Flash strings (`FF FE FF <u8 len> <UTF-16LE>`, extended `FF FE FF FF <u16 len>`) go through
   `src/binary-flash-string.ts`.
 - **Second timeline walker for CS3/CS4** (`src/binary-native-timeline.ts`, ported from PR #45):

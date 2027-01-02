@@ -50,6 +50,7 @@ import {
 } from './flv-parser';
 import { isOLE2, OLE2File } from './ole2-reader';
 import { parseBinaryFLA } from './binary-fla-parser';
+import { breakSymbolCycles } from './symbol-cycles';
 import { getMaskLayerIndex } from './layer-utils';
 import { isXFLStub, xflFolderToZip, type XFLFolderEntry } from './xfl-folder';
 import { rectanglePrimitivePath, ovalPrimitivePath } from './primitive-shapes';
@@ -241,6 +242,7 @@ export class FLAParser {
       // parseBinaryFLA throws with a specific message on unrecognized binary
       // FLAs; let it propagate so the UI shows real feedback (no silent catch).
       const binaryDoc = parseBinaryFLA(bytes);
+      breakSymbolCycles(binaryDoc);
       // Like the XFL path, structure-only parsing skips audio decoding.
       if (binaryDoc.sounds.size > 0 && !options.structureOnly) {
         progress('Loading sounds...');
@@ -316,7 +318,7 @@ export class FLAParser {
     progress('Building timeline...');
     const timelines = await this.parseTimelines(root, width, height);
 
-    return {
+    const result: FLADocument = {
       width,
       height,
       frameRate,
@@ -329,6 +331,9 @@ export class FLAParser {
       sounds,
       videos
     };
+    // A symbol placed inside itself would make every recursive walk blow up.
+    breakSymbolCycles(result);
+    return result;
   }
 
   private async tryRepairZip(input: Uint8Array): Promise<JSZip | null> {
