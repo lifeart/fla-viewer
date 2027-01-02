@@ -6,6 +6,7 @@ import {
   hasFlashStringMarker,
   readFlashStringAt,
   readStrictFlashStringAt,
+  readAnsiStringAt,
 } from '../binary-flash-string';
 
 function utf16le(s: string): number[] {
@@ -126,5 +127,32 @@ describe('decodeRawUtf16UntilNull', () => {
   it('returns null for an empty string or no data', () => {
     expect(decodeRawUtf16UntilNull(Uint8Array.from([0, 0, 0x41, 0]), 0)).toBeNull();
     expect(decodeRawUtf16UntilNull(Uint8Array.from([0x41]), 0)).toBeNull();
+  });
+});
+
+describe('readAnsiStringAt (Flash MX 8-bit strings)', () => {
+  const bytes = (...v: number[]) => new Uint8Array(v);
+
+  it('reads <u8 len> text in the Windows code page', () => {
+    const s = readAnsiStringAt(bytes(9, 4, 0x63, 0x61, 0x66, 0xe9, 7), 1)!;
+    expect(s.value).toBe('café');
+    expect(s.end).toBe(6);
+  });
+
+  it('reads FF <u16 len> only when long strings are allowed', () => {
+    const text = 'a'.repeat(300);
+    const data = bytes(0xff, 300 & 0xff, 300 >> 8, ...[...text].map((c) => c.charCodeAt(0)));
+    expect(readAnsiStringAt(data, 0, { allowLong: true })!.value).toBe(text);
+    expect(readAnsiStringAt(data, 0)).toBeNull(); // 255 bytes would run past the data
+  });
+
+  it('rejects empty, too long, truncated and control-byte strings', () => {
+    expect(readAnsiStringAt(bytes(0), 0)).toBeNull();
+    expect(readAnsiStringAt(bytes(0), 0, { allowEmpty: true })!.value).toBe('');
+    expect(readAnsiStringAt(bytes(3, 0x61, 0x62, 0x63), 0, { maxChars: 2 })).toBeNull();
+    expect(readAnsiStringAt(bytes(5, 0x61), 0)).toBeNull();
+    expect(readAnsiStringAt(bytes(2, 0x61, 0x00), 0)).toBeNull();
+    expect(readAnsiStringAt(bytes(2, 0x0d, 0x0a), 0)).toBeNull();
+    expect(readAnsiStringAt(bytes(2, 0x0d, 0x0a), 0, { allowLineBreaks: true })!.value).toBe('\r\n');
   });
 });

@@ -39,7 +39,7 @@
  * recorded reason rather than crashing the whole parse (project rule).
  */
 
-import { readFlashStringAt } from './binary-flash-string';
+import { readAnsiStringAt, readFlashStringAt } from './binary-flash-string';
 
 export type BinaryLayerType =
   | 'normal'
@@ -111,6 +111,15 @@ export function extractLayers(streamData: Uint8Array): BinaryLayerInfo[] {
  * between the previous layer's record and its own.
  */
 export function extractLayerRecords(streamData: Uint8Array): { layer: BinaryLayerInfo; offset: number }[] {
+  // Flash MX 2004+ writes the name as a UTF-16 Flash string, Flash MX as an
+  // 8-bit `<u8 len>` string (layer schema 10 in JPEXS's v1-ui-mx.fla). A stream
+  // uses one form; the 8-bit read is only tried when the UTF-16 one finds
+  // nothing, since it is looser and would misread shape bodies in later files.
+  const utf16 = scanLayerRecords(streamData, false);
+  return utf16.length > 0 ? utf16 : scanLayerRecords(streamData, true);
+}
+
+function scanLayerRecords(streamData: Uint8Array, ansi: boolean): { layer: BinaryLayerInfo; offset: number }[] {
   const layers: { layer: BinaryLayerInfo; offset: number }[] = [];
   const data = streamData;
   let pos = 0;
@@ -127,7 +136,12 @@ export function extractLayerRecords(streamData: Uint8Array): { layer: BinaryLaye
     // A plausible layer schema is small; bail this candidate otherwise. (The
     // sentinel can also precede CPicShape bodies, which are NOT layers — those
     // are not followed by a layer-schema byte + name Flash string.)
-    const nameStr = schema >= 1 && schema <= 30 ? readFlashStringAt(data, bomPos) : null;
+    const nameStr =
+      schema >= 1 && schema <= 30
+        ? ansi
+          ? readAnsiStringAt(data, bomPos, { maxChars: 254 })
+          : readFlashStringAt(data, bomPos)
+        : null;
     if (!nameStr) {
       pos += 1;
       continue;

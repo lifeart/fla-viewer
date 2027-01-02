@@ -83,6 +83,8 @@ export interface DecodedKeyframe {
   motionTween?: boolean;
   /** Tween ease, -100 (in) .. 100 (out); 0 = linear. */
   acceleration?: number;
+  /** Frame label (frame_schema 22, Flash MX / MX 2004 layout). */
+  label?: string;
 }
 
 /** One decoded layer with its keyframe sequence. */
@@ -113,6 +115,7 @@ interface FrameParse {
   soundRef: number;
   motionTween: boolean;
   acceleration: number;
+  label?: string;
 }
 
 const utf16le = new TextDecoder('utf-16le');
@@ -254,6 +257,7 @@ function consumeCPicFrame(r: ByteReader, ar: ArchiveReader): FrameParse {
   // observed; out-of-range values are ignored rather than trusted.
   const field190 = fs > 1 ? r.s16() : 0;
   const soundRef = fs > 4 ? r.u16() : 0; // sound ref
+  let label: string | undefined;
   if (fs > 5) {
     const cnt = r.u16(); // entry table
     for (let i = 0; i < cnt; i++) {
@@ -270,9 +274,18 @@ function consumeCPicFrame(r: ByteReader, ar: ArchiveReader): FrameParse {
   }
   if (fs > 7) r.u16();
   if (fs > 8) {
-    if (fs >= 23) readFlashCString(r); // field_250 frame label-ish
+    // field_250: the frame label. Flash MX writes frame_schema 22 with the
+    // label here too (seen in JPEXS's v1-ui-mx.fla: "up", "over", "down").
+    if (fs >= 22) {
+      const text = readFlashCString(r);
+      if (fs === 22 && text) label = text;
+    }
     if (fs >= 19) {
-      consumeTimelineSubObject(r); // FUN_8facd0
+      // In frame_schema 22 the sub-object's text (the frame script, see
+      // binary-frame-scripts) is written whatever its type id, and one more
+      // string follows it (empty in every frame seen).
+      consumeTimelineSubObject(r, fs === 22); // FUN_8facd0
+      if (fs === 22) readFlashCString(r);
     } else {
       // schemas 10..18 use a variable sub-object (FUN_8fd980) we do not decode;
       // refuse so the gate falls back rather than guessing.
@@ -315,6 +328,7 @@ function consumeCPicFrame(r: ByteReader, ar: ArchiveReader): FrameParse {
     soundRef,
     motionTween: (field188 & 1) !== 0,
     acceleration: Math.abs(field190) <= 100 ? field190 : 0,
+    ...(label !== undefined && { label }),
   };
 }
 
@@ -323,7 +337,7 @@ function consumeCPicFrame(r: ByteReader, ar: ArchiveReader): FrameParse {
  * `u32 type_id, u32 format_type`, optional id list, optional label / per-frame
  * sub-structure. Ported from fla-decoder `_read_fun_8facd0`.
  */
-function consumeTimelineSubObject(r: ByteReader): void {
+function consumeTimelineSubObject(r: ByteReader, textAlways = false): void {
   const typeId = r.u32();
   const formatType = r.u32();
   if (typeId >= 1) {
@@ -335,7 +349,7 @@ function consumeTimelineSubObject(r: ByteReader): void {
       throw new Error(`implausible timeline id count ${count}`);
     }
   }
-  if (formatType === 1 && typeId >= 4) {
+  if (formatType === 1 && (typeId >= 4 || textAlways)) {
     readFlashCString(r); // tl_label
   } else if (formatType === 0) {
     r.u32(); // tl_pf_schema
@@ -487,7 +501,7 @@ function consumeCPicLayer(
     }
     if (tag.name === 'CPicFrame') {
       const bodyStart = r.pos;
-      const { duration, bodyEnd, soundRef, motionTween, acceleration } =
+      const { duration, bodyEnd, soundRef, motionTween, acceleration, label } =
         consumeCPicFrame(r, ar);
       keyframes.push({
         startIndex,
@@ -497,6 +511,7 @@ function consumeCPicLayer(
         soundRef,
         motionTween,
         acceleration,
+        ...(label !== undefined && { label }),
       });
       startIndex += duration;
     } else {
@@ -636,7 +651,8 @@ export function isPlausibleLayerName(name: string): boolean {
 }
 
 /** Known modern layer schemas the walk handles confidently. */
-const SUPPORTED_LAYER_SCHEMAS = new Set([11]);
+// 10: Flash MX (JPEXS v1-ui-mx.fla); 11: Flash 8.
+const SUPPORTED_LAYER_SCHEMAS = new Set([10, 11]);
 
 /**
  * Attempt a CONFIDENT structural timeline walk of one `Page N` / `Symbol N`
