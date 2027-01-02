@@ -46,6 +46,7 @@
  * fail the confidence gate still composite all recovered content into one frame.
  * We never silently swallow errors (project rule).
  */
+import { scanFrameScripts, scriptsByLayer, type BinaryFrameScript } from './binary-frame-scripts';
 import { OLE2File } from './ole2-reader';
 import {
   collectFlashStrings,
@@ -54,6 +55,7 @@ import {
 } from './binary-flash-string';
 import {
   extractLayers,
+  extractLayerRecords,
   FOLDER_NAME,
   type BinaryLayerInfo,
   type BinaryLayerType,
@@ -96,6 +98,17 @@ export interface BinaryLibraryEntry {
   symbolType: BinarySymbolType;
 }
 
+export interface StreamScripts {
+  scripts: BinaryFrameScript[];
+  layerOffsets: number[];
+}
+
+function streamScripts(streamData: Uint8Array): StreamScripts | null {
+  const scripts = scanFrameScripts(streamData);
+  if (scripts.length === 0) return null;
+  return { scripts, layerOffsets: extractLayerRecords(streamData).map((record) => record.offset) };
+}
+
 export interface BinaryFLAInfo {
   width: number;
   height: number;
@@ -115,6 +128,14 @@ export interface BinaryFLAInfo {
   scenes: { scene: number; layers: BinaryLayerInfo[] }[];
   /** Layer list decoded from each `Symbol N` stream, keyed by symbol number. */
   symbolLayers: Map<number, BinaryLayerInfo[]>;
+  /**
+   * Frame scripts found in each scene / symbol stream, with the stream offsets
+   * of its layer records (to attribute a script to its layer without a
+   * per-frame timeline). Keyed by scene / symbol number; streams without
+   * scripts are absent.
+   */
+  sceneScripts?: Map<number, StreamScripts>;
+  symbolScripts?: Map<number, StreamScripts>;
   /**
    * Vector shapes decoded from each scene's `Page N` stream (issue #8 shape
    * geometry), keyed by scene number. Located by the CPicShape recovery
@@ -495,6 +516,8 @@ export function extractBinaryFLAInfo(bytes: Uint8Array): BinaryFLAInfo {
   const symbolInstances = new Map<number, DecodedInstance[]>();
   const sceneTimelines = new Map<number, DecodedStreamTimeline>();
   const symbolTimelines = new Map<number, DecodedStreamTimeline>();
+  const sceneScripts = new Map<number, StreamScripts>();
+  const symbolScripts = new Map<number, StreamScripts>();
   for (const name of streams) {
     // Scene streams are named `Page N` (Flash 5..MX 2004) or `P N <timestamp>`
     // (Flash 8 / CS3+); symbol streams `Symbol N` or `S N <timestamp>`. Both
@@ -503,6 +526,8 @@ export function extractBinaryFLAInfo(bytes: Uint8Array): BinaryFLAInfo {
     if (pageNum !== null) {
       const streamData = ole.readStream(name);
       scenes.push({ scene: pageNum, layers: extractLayers(streamData) });
+      const pageScripts = streamScripts(streamData);
+      if (pageScripts) sceneScripts.set(pageNum, pageScripts);
       const decoded = decodeStreamShapes(streamData).decoded;
       if (decoded.length > 0) {
         sceneShapes.set(pageNum, decoded.map((d) => d.shape));
@@ -523,6 +548,8 @@ export function extractBinaryFLAInfo(bytes: Uint8Array): BinaryFLAInfo {
     if (symNum !== null) {
       const streamData = ole.readStream(name);
       symbolLayers.set(symNum, extractLayers(streamData));
+      const symScripts = streamScripts(streamData);
+      if (symScripts) symbolScripts.set(symNum, symScripts);
       const decoded = decodeStreamShapes(streamData).decoded;
       if (decoded.length > 0) {
         symbolShapes.set(symNum, decoded.map((d) => d.shape));
@@ -551,6 +578,8 @@ export function extractBinaryFLAInfo(bytes: Uint8Array): BinaryFLAInfo {
       dims.width !== undefined && dims.height !== undefined,
     scenes,
     symbolLayers,
+    ...(sceneScripts.size > 0 && { sceneScripts }),
+    ...(symbolScripts.size > 0 && { symbolScripts }),
     sceneShapes,
     symbolShapes,
     sceneShapesDecoded,
@@ -668,8 +697,10 @@ function toViewerLayerType(
 function buildLayers(
   binaryLayers: BinaryLayerInfo[],
   shapes: Shape[] = [],
-  instances: SymbolInstance[] = []
+  instances: SymbolInstance[] = [],
+  scripts?: StreamScripts
 ): { layers: Layer[]; referenceLayers: Set<number> } {
+  const layerScripts = scripts ? scriptsByLayer(scripts.scripts, scripts.layerOffsets) : new Map<number, string>();
   const referenceLayers = new Set<number>();
   const content: (Shape | SymbolInstance)[] = [...shapes, ...instances];
 
@@ -688,6 +719,7 @@ function buildLayers(
     }
     const elements =
       index === hostLayerIndex && content.length > 0 ? [...content] : [];
+    const actionScript = layerScripts.get(index);
     return {
       name: bl.name,
       color: '#4FFF4F',
@@ -702,6 +734,7 @@ function buildLayers(
           duration: 1,
           keyMode: 0,
           elements,
+          ...(actionScript && { actionScript }),
         },
       ],
     };
@@ -747,7 +780,8 @@ function buildAttributedLayers(
   decodedShapes: DecodedShape[],
   decodedInstances: DecodedInstance[],
   libraryByNumber: Map<number, BinaryLibraryEntry>,
-  sounds: Map<number, BinarySound>
+  sounds: Map<number, BinarySound>,
+  scripts?: StreamScripts
 ): { layers: Layer[]; referenceLayers: Set<number>; totalFrames: number } | null {
   const referenceLayers = new Set<number>();
   let attributedAny = false;
@@ -796,6 +830,8 @@ function buildAttributedLayers(
         // is Flash's default (and what the XFL parser assumes when absent).
         frame.sound = { name: sound.name, sync: 'event' };
       }
+      const frameScripts = scripts?.scripts.filter((s) => s.offset >= kf.bodyStart && s.offset < kf.bodyEnd) ?? [];
+      if (frameScripts.length > 0) frame.actionScript = frameScripts.map((s) => s.script).join('\n');
       return frame;
     });
 
@@ -945,7 +981,8 @@ export function parseBinaryFLA(bytes: Uint8Array): FLADocument {
     streamTimeline: DecodedStreamTimeline | undefined,
     decodedShapes: DecodedShape[],
     decodedInstances: DecodedInstance[],
-    dedupedInstances: DecodedInstance[]
+    dedupedInstances: DecodedInstance[],
+    scripts?: StreamScripts
   ): Timeline => {
     if (streamTimeline) {
       const attributed = buildAttributedLayers(
@@ -953,7 +990,8 @@ export function parseBinaryFLA(bytes: Uint8Array): FLADocument {
         decodedShapes,
         decodedInstances,
         libraryByNumber,
-        info.sounds
+        info.sounds,
+        scripts
       );
       if (attributed) {
         return {
@@ -968,7 +1006,8 @@ export function parseBinaryFLA(bytes: Uint8Array): FLADocument {
     const { layers, referenceLayers } = buildLayers(
       fallbackLayers,
       decodedShapes.map((d) => d.shape),
-      buildSymbolInstances(dedupedInstances, libraryByNumber)
+      buildSymbolInstances(dedupedInstances, libraryByNumber),
+      scripts
     );
     return { name, layers, totalFrames: 1, referenceLayers };
   };
@@ -984,7 +1023,8 @@ export function parseBinaryFLA(bytes: Uint8Array): FLADocument {
       info.symbolTimelines.get(num),
       info.symbolShapesDecoded.get(num) ?? [],
       info.symbolInstances.get(num) ?? [],
-      dedupeInstances(info.symbolInstances.get(num) ?? [])
+      dedupeInstances(info.symbolInstances.get(num) ?? []),
+      info.symbolScripts?.get(num)
     );
     const symbol: Symbol = {
       name: entry.name,
@@ -1006,7 +1046,8 @@ export function parseBinaryFLA(bytes: Uint8Array): FLADocument {
             info.sceneTimelines.get(s.scene),
             info.sceneShapesDecoded.get(s.scene) ?? [],
             info.sceneInstances.get(s.scene) ?? [],
-            dedupeInstances(info.sceneInstances.get(s.scene) ?? [])
+            dedupeInstances(info.sceneInstances.get(s.scene) ?? []),
+            info.sceneScripts?.get(s.scene)
           )
         )
       : [

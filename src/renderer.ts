@@ -29,6 +29,7 @@ import type {
   Symbol,
   MovieClipInstanceState
 } from './types';
+import type { ScriptNode } from './types';
 import { getWithNormalizedPath } from './path-utils';
 import { evaluateMotionObject } from './motion-object';
 import { applyIKPose } from './ik-pose';
@@ -93,6 +94,18 @@ interface EmbeddedVideoView {
   lastUsed: number;
 }
 
+// A clip whose playhead a script moved: the frames it showed since then,
+// stepping back one per tick while it plays (before the move it counts as
+// not on stage, so clips inside it start over from the move).
+function scriptedClipClock(state: MovieClipInstanceState): TimelineClock {
+  const since = state.scriptedTicks ?? 0;
+  const n = Math.max(1, state.totalFrames);
+  return (k) => {
+    if (k > since) return undefined;
+    return state.isPlaying ? (((state.playhead - k) % n) + n) % n : state.playhead;
+  };
+}
+
 export class FLARenderer {
   private ctx: CanvasRenderingContext2D;
   private doc: FLADocument | null = null;
@@ -138,6 +151,21 @@ export class FLARenderer {
   private currentLayer: Layer | null = null;
   private currentKeyframe: Frame | null = null;
   private layerIds = new WeakMap<Layer, number>();
+
+  // ── Script support (see script-runtime.ts) ──
+  // Movie clips and buttons on stage at the last renderFrame, by instance key;
+  // '' is the main timeline.
+  private scriptNodes = new Map<string, ScriptNode>();
+  // Movie clip states created by the last renderFrame (instances that appeared).
+  private createdMovieClips: string[] = [];
+  // Keys of the movie clip instances being drawn, innermost last.
+  private clipKeyStack: string[] = [];
+  // Nodes collecting the areas drawn inside them, innermost last.
+  private hitStack: ScriptNode[] = [];
+  private hitSequence = 0;
+  private buttonPointer: { over?: string; down?: string } = {};
+  // Record script nodes and hit areas (only when the player runs scripts or has buttons).
+  private scriptTracking = false;
   private nextLayerId = 1;
 
   // Current scene index for multiple scene support
@@ -483,6 +511,7 @@ export class FLARenderer {
         stopFrames
       };
       this.movieClipStates.set(key, state);
+      this.createdMovieClips.push(key);
     }
     this.touchedMovieClips.add(key);
     return state;
@@ -510,10 +539,18 @@ export class FLARenderer {
 
   // Advance all MovieClip playheads by one frame
   // Called by the player (and the exporters) when advancing to the next frame
-  advanceMovieClipPlayheads(): void {
-    for (const state of this.movieClipStates.values()) {
+  // With `onEnter`, a clip's stop() frames don't hold it: the caller runs the
+  // scripts of each frame a clip enters (and gets the key of every such clip).
+  advanceMovieClipPlayheads(onEnter?: (key: string) => void): void {
+    for (const [key, state] of this.movieClipStates) {
       state.elapsed++;
+      if (state.scriptedTicks !== undefined) state.scriptedTicks++;
       if (!state.isPlaying || state.totalFrames <= 1) continue;
+      if (onEnter) {
+        state.playhead = (state.playhead + 1) % state.totalFrames;
+        onEnter(key);
+        continue;
+      }
       // A frame script's stop() halts the clip on that frame.
       if (state.stopFrames?.has(state.playhead)) {
         state.isPlaying = false;
@@ -527,6 +564,112 @@ export class FLARenderer {
   // Called when seeking to a specific frame or restarting
   resetMovieClipPlayheads(): void {
     this.movieClipStates.clear();
+  }
+
+  /** Movie clips and buttons drawn by the last renderFrame, by instance key ('' is the main timeline). */
+  getScriptNodes(): ReadonlyMap<string, ScriptNode> {
+    return this.scriptNodes;
+  }
+
+  /** Movie clip instances that appeared in the last renderFrame. */
+  getCreatedMovieClips(): readonly string[] {
+    return this.createdMovieClips;
+  }
+
+  getMovieClipState(key: string): MovieClipInstanceState | undefined {
+    return this.movieClipStates.get(key);
+  }
+
+  /** Record movie clips, buttons and their hit areas in each renderFrame (see getScriptNodes). */
+  setScriptTracking(enabled: boolean): void {
+    this.scriptTracking = enabled;
+  }
+
+  /** Which button is under the pointer and which is pressed (Over and Down states). */
+  setButtonPointer(over: string | undefined, down: string | undefined): void {
+    this.buttonPointer = { over, down };
+  }
+
+  /**
+   * The topmost node drawn at a point given in client (CSS) coordinates,
+   * among `candidates`: the one whose area under the point was drawn last.
+   * A button's hit frame counts as drawn when the button is.
+   */
+  hitTestNodes(clientX: number, clientY: number, candidates: (node: ScriptNode) => boolean): ScriptNode | undefined {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return undefined;
+    const x = (clientX - rect.left) * (this.canvas.width / rect.width);
+    const y = (clientY - rect.top) * (this.canvas.height / rect.height);
+    let best: ScriptNode | undefined;
+    let bestSeq = -1;
+    this.ctx.save();
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    for (const node of this.scriptNodes.values()) {
+      if (node.hitAreas.length === 0 || !candidates(node)) continue;
+      for (const area of node.hitAreas) {
+        if (area.seq <= bestSeq) continue;
+        area.inverse ??= area.transform.inverse();
+        const inv = area.inverse;
+        const lx = inv.a * x + inv.c * y + inv.e;
+        const ly = inv.b * x + inv.d * y + inv.f;
+        if (this.ctx.isPointInPath(area.path, lx, ly, 'nonzero')) {
+          best = node;
+          bestSeq = area.seq;
+        }
+      }
+    }
+    this.ctx.restore();
+    return best;
+  }
+
+  // Record an area drawn at the current transform for every node collecting one.
+  private addHitArea(path: Path2D): void {
+    if (this.hitStack.length === 0) return;
+    const transform = this.ctx.getTransform();
+    if (Math.abs(transform.a * transform.d - transform.b * transform.c) < 1e-12) return;
+    const area = { path, transform, seq: this.hitSequence++ };
+    for (const node of this.hitStack) {
+      if (!node.hitFromFrame) node.hitAreas.push(area);
+    }
+  }
+
+  // Whether a button's hit frame (frame 4) has anything in it.
+  private buttonHasHitFrame(symbol: Symbol): boolean {
+    const frameIndex = symbol.hitAreaFrame ?? 3;
+    return symbol.timeline.layers.some((layer) =>
+      layer.layerType !== 'guide' && layer.layerType !== 'folder' &&
+      (this.findFrameAtIndex(layer.frames, frameIndex)?.elements.length ?? 0) > 0);
+  }
+
+  // A button's hit frame: its shapes, text boxes and the shapes of symbols in
+  // it (at their first frame), at the current transform.
+  private addButtonHitFrame(node: ScriptNode, symbol: Symbol): void {
+    const frameIndex = symbol.hitAreaFrame ?? 3;
+    const seq = this.hitSequence++;
+    const collect = (timeline: Timeline, frame: number, matrix: DOMMatrix, depth: number) => {
+      if (depth > 8) return;
+      for (const layer of timeline.layers) {
+        if (layer.layerType === 'guide' || layer.layerType === 'folder') continue;
+        const keyframe = this.findFrameAtIndex(layer.frames, frame);
+        if (!keyframe) continue;
+        for (const element of keyframe.elements) {
+          const m = element.matrix;
+          const local = m ? matrix.multiply(new DOMMatrix([m.a, m.b, m.c, m.d, m.tx, m.ty])) : matrix;
+          if (Math.abs(local.a * local.d - local.b * local.c) < 1e-12) continue;
+          if (element.type === 'shape') {
+            node.hitAreas.push({ path: this.getOrComputeShapePaths(element).combinedPath, transform: local, seq });
+          } else if (element.type === 'text') {
+            const box = new Path2D();
+            box.rect(element.left, 0, element.width, element.height);
+            node.hitAreas.push({ path: box, transform: local, seq });
+          } else if (element.type === 'symbol' && this.doc) {
+            const inner = getWithNormalizedPath(this.doc.symbols, element.libraryItemName);
+            if (inner) collect(inner.timeline, element.symbolType === 'graphic' ? (element.firstFrame ?? 0) : 0, local, depth + 1);
+          }
+        }
+      }
+    };
+    collect(symbol.timeline, frameIndex, this.ctx.getTransform(), 0);
   }
 
   // Enable/disable following the camera/ramka layer as viewport
@@ -958,6 +1101,15 @@ export class FLARenderer {
     // Render current scene's timeline
     this.touchedMovieClips.clear();
     this.instanceStack = [];
+    this.createdMovieClips = [];
+    this.clipKeyStack = [];
+    this.hitStack = [];
+    this.hitSequence = 0;
+    this.scriptNodes = new Map();
+    const scene = doc.timelines[this.currentScene];
+    if (scene) {
+      this.scriptNodes.set('', { key: '', kind: 'root', parent: '', timeline: scene, hitAreas: [], hitFromFrame: false });
+    }
     if (doc.timelines.length > this.currentScene) {
       this.renderTimelineWithCamera(doc.timelines[this.currentScene], frameIndex, viewport);
     }
@@ -2204,7 +2356,9 @@ export class FLARenderer {
         symbol.timeline
       );
 
-      this.resolvedClock = movieClipClock(state.elapsed, totalSymbolFrames, state.stopFrames ?? new Set<number>());
+      this.resolvedClock = state.scriptedTicks !== undefined
+        ? scriptedClipClock(state)
+        : movieClipClock(state.elapsed, totalSymbolFrames, state.stopFrames ?? new Set<number>());
       // Use the instance's independent playhead
       return state.playhead % totalSymbolFrames;
     }
@@ -2214,9 +2368,13 @@ export class FLARenderer {
       ? instanceClock(parentClock, this.currentLayer.frames, elementIndex, instance, totalSymbolFrames)
       : (k) => (k === 0 ? (instance.symbolType === 'button' ? 0 : parentFrameIndex) : undefined);
 
-    // Buttons show first frame (up state) without ActionScript
+    // Buttons show Up, or Over / Down while the pointer is on them (frames 0-2).
     if (instance.symbolType === 'button') {
-      return 0;
+      const { over, down } = this.buttonPointer;
+      if (over === undefined && down === undefined) return 0;
+      const key = [...this.instanceStack.map((e) => e.slot), this.instanceSlot(instance.libraryItemName, elementIndex)].join('/');
+      const state = down === key ? (over === key ? 2 : 0) : over === key && down === undefined ? 1 : 0;
+      return state < totalSymbolFrames ? state : 0;
     }
 
     // Graphic symbols sync with the parent timeline based on their loop mode
@@ -2330,6 +2488,24 @@ export class FLARenderer {
 
     const slot = this.instanceSlot(instance.libraryItemName, elementIndex);
     const symbolFrame = this.getSymbolFrame(instance, symbol, parentFrameIndex, elementIndex);
+    // Movie clips and buttons are what scripts address and the mouse hits.
+    let scriptNode: ScriptNode | undefined;
+    if (this.scriptTracking && instance.symbolType !== 'graphic') {
+      const key = [...this.instanceStack.map((e) => e.slot), slot].join('/');
+      scriptNode = {
+        key,
+        kind: instance.symbolType,
+        parent: this.clipKeyStack[this.clipKeyStack.length - 1] ?? '',
+        instance,
+        timeline: symbol.timeline,
+        hitAreas: [],
+        hitFromFrame: instance.symbolType === 'button' && this.buttonHasHitFrame(symbol),
+      };
+      this.scriptNodes.set(key, scriptNode);
+      if (scriptNode.hitFromFrame) this.addButtonHitFrame(scriptNode, symbol);
+      this.hitStack.push(scriptNode);
+      if (instance.symbolType === 'movieclip') this.clipKeyStack.push(key);
+    }
     // Movie clips nested in this instance are keyed by the instances above them.
     this.instanceStack.push({ slot, clock: this.resolvedClock });
 
@@ -2414,6 +2590,10 @@ export class FLARenderer {
     }
 
     this.instanceStack.pop();
+    if (scriptNode) {
+      this.hitStack.pop();
+      if (scriptNode.kind === 'movieclip') this.clipKeyStack.pop();
+    }
 
     // Clear filters if applied
     if (hasFilters) {
@@ -2833,6 +3013,13 @@ export class FLARenderer {
     // Look up bitmap item from library
     const bitmapItem = getWithNormalizedPath(this.doc.bitmaps, bitmap.libraryItemName);
 
+    if (this.hitStack.length > 0 && bitmapItem) {
+      const img = bitmapItem.imageData;
+      const box = new Path2D();
+      box.rect(0, 0, img ? (img.naturalWidth || img.width) : bitmapItem.width, img ? (img.naturalHeight || img.height) : bitmapItem.height);
+      this.addHitArea(box);
+    }
+
     // Create path for hit testing
     if (this.debugMode) {
       const path = new Path2D();
@@ -2886,6 +3073,12 @@ export class FLARenderer {
 
     // Apply transformation
     this.applyMatrix(text.matrix);
+
+    if (this.hitStack.length > 0) {
+      const box = new Path2D();
+      box.rect(text.left, 0, text.width, text.height);
+      this.addHitArea(box);
+    }
 
     // Create path for hit testing (text bounding box)
     if (this.debugMode) {
@@ -3467,6 +3660,7 @@ export class FLARenderer {
     // Get cached paths or compute them
     const cached = this.getOrComputeShapePaths(shape);
     const { fillPaths, strokePaths, strokeOutlines, combinedPath } = cached;
+    this.addHitArea(combinedPath);
 
     // Capture debug element before rendering
     if (this.debugMode) {

@@ -29,6 +29,12 @@ Open Adobe Animate / Flash `.fla` files in the browser. Parsing, playback and ex
 - Layer parenting (Animate rig), evaluated between child keyframes
 - Hidden layers and folders, guide layers, auto-detected camera layer with optional follow mode
 
+**Scripts and buttons**
+- Timeline commands in frame scripts run: `stop()`, `play()`, `gotoAndPlay()`, `gotoAndStop()` (frame numbers, labels, scenes, `currentFrame ± n`), `nextFrame()`, `prevFrame()`, `nextScene()`, `prevScene()`, on the main timeline, the clip itself, or a clip reached through `_root`, `_parent`, `root`, `parent`, `exportRoot` or instance names, including bare commands inside `with (clip) { … }` and `tellTarget ("/path") { … }`
+- Buttons show their Over and Down states and respond to clicks and rollovers: AS2 `on (release)`, AS2 `btn.onRelease = function () {…}`, AS3 `btn.addEventListener(MouseEvent.CLICK, handler)` and Animate Canvas `this.btn.addEventListener("click", handler.bind(this))`, when the handler is made of the commands above
+- ActionScript 1/2/3 and Canvas JavaScript; frame scripts of binary Flash MX 2004 files too
+- Scripts are never evaluated: each one is parsed and only those statements run. Everything else is skipped and listed in the debug panel, along with commands whose target clip or button isn't on stage. Scripts can also be switched off there. Seeking and scrubbing don't run scripts
+
 **Drawing**
 - Shapes from quadratic `edges` and cubic `cubics` data, solid / dashed strokes, caps, joints, miter limit
 - Linear and radial gradients (spread modes, focal point), gradient and bitmap strokes
@@ -99,7 +105,7 @@ Add `?embed=true` to hide the header:
 
 ## Limitations
 
-- ActionScript is not executed. Buttons don't respond to the mouse (their hit areas show in the debug panel).
+- Only timeline commands and simple mouse handlers run (see Scripts and buttons). Variables, conditions, loops, property changes (`_visible`, `x`), `attachMovie`, sounds from code, keyboard events, `onClipEvent` and `getURL`/`navigateToURL` are skipped. A conditional `if (…) stop()` counts as a stop.
 - Embedded MP4 / WebM video isn't drawn into exports, and seeking it is best-effort. Sorenson Spark FLV video is drawn into raster exports. VP6 video, FLV audio and Sorenson's deblocking filter are not decoded.
 - Fonts are not embedded. Fonts that exist on Google Fonts are fetched from there (a network request); others fall back to system fonts.
 - Some filter options are approximated with Canvas and SVG filters.

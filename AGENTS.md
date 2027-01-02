@@ -486,9 +486,9 @@ frame labels and scenes, independent MovieClip playheads, zoom and pan, layer vi
 toggles (debug panel), export (MP4, WebM, GIF, PNG, SVG, sprite sheet), variable-width
 strokes and the Vitest suite. What is still open:
 
-- [ ] **Buttons**: Up/Over/Down states and mouse handling (hit areas are only used by the
-  debug panel's click-to-inspect)
-- [ ] **ActionScript**: no execution (`play()`, `stop()`, `gotoAndPlay()` etc.)
+- [ ] **Scripts**: only timeline commands and simple mouse handlers run (see "Frame scripts and
+  buttons" below); binary FLAs other than the Flash MX 2004 record layout keep no scripts, and
+  binary instance scripts (`on()` on a button) are not read
 - [ ] **Web Worker parsing**: parsing runs on the main thread and blocks the UI on large files
 - [ ] **Symbol caching**: only `cacheAsBitmap` instances are cached; static symbols are redrawn
 - [ ] **Timeline UI**: keyframe markers, layer thumbnails, onion skinning
@@ -646,7 +646,10 @@ Edge contributions are collected per fill style, then sorted into connected chai
 | `src/native-camera.ts` | Animate's native camera and layer depth: per-layer stage views and stacking (shared by renderer and SVG exporter) |
 | `src/transform-3d.ts` | CS4+ 3D instances: rotation, document perspective, linearized projection |
 | `src/renderer.ts` | Canvas 2D rendering engine, edge sorting, path building, masks, rig transforms |
-| `src/player.ts` | Timeline playback, scenes, audio sync, zoom/pan |
+| `src/player.ts` | Timeline playback, scenes, audio sync, zoom/pan, mouse input for buttons |
+| `src/timeline-script.ts` | Safe subset of frame/instance scripts: timeline commands and mouse handlers (never evaluated) |
+| `src/script-runtime.ts` | Runs compiled scripts on the main timeline, movie clips and buttons |
+| `src/binary-frame-scripts.ts` | Frame scripts in binary (pre-CS5) FLA streams |
 | `src/video-exporter.ts` | MP4/WebM (WebCodecs), GIF, PNG sequence, PNG/SVG frame, sprite sheet export |
 | `src/adpcm-decoder.ts` | SWF ADPCM audio decoder |
 | `src/flv-parser.ts` | FLV metadata parser |
@@ -1070,6 +1073,61 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   (`hasMovieClipInside`), not from its frame-0 bitmap. A clip inside a looping graphic keeps
   playing across the graphic's wrap when its run covers the whole graphic timeline (unverified
   against Flash, which may place it anew), and starts over when the graphic jumps into its run.
+  While the player runs scripts (see below), the stop() frames above only seed new clips; the
+  runtime runs each entered frame's script instead, and a clip a script moved reads back on
+  `scriptedClipClock`.
+
+### Frame scripts and buttons
+- **Never evaluated.** FLA files are untrusted. `src/timeline-script.ts` tokenizes a script and
+  recognizes a fixed list of statement shapes: timeline commands (`stop`, `play`,
+  `gotoAndPlay`/`gotoAndStop` with a number, label, `currentFrame ± n` and optional scene,
+  `nextFrame`, `prevFrame`, `nextScene`, `prevScene`) on a path (`this`, `_root`/`root`/
+  `exportRoot`/`_level0`, `_parent`/`parent`, `MovieClip(...)`/`Object(...)` casts, instance
+  names, `["name"]`, `getChildByName("name")`, `_this`); mouse handlers (AS2 `on (…)` on an
+  instance, AS2 `btn.onRelease = …`, `addEventListener`/`removeEventListener` with
+  `MouseEvent.X` or a CreateJS event string, a named handler, `handler.bind(this)` or an inline
+  function); calls to functions the script declares (expanded, 8 deep); `with (path)` and `tellTarget (path or
+  "slash/path")` blocks, whose bare commands go to that target (`ParseContext.scopePath`). Everything else is
+  skipped whole (control flow by its structure, the rest up to `;` or a line break where a
+  statement can end) and listed in `skipped`. Handler bodies don't run at frame entry.
+- **Frame numbers.** ActionScript is 1-based, Canvas JavaScript 0-based; `detectScriptLanguage`
+  infers the language from the document's scripts (`exportRoot`, `createjs`, `.bind(this)`,
+  string event names mean Canvas; `MouseEvent.`, `_root`, `on (release)`, type annotations mean
+  AS). A two-argument goto is AS2 `(scene, frame)` or AS3 `(frame, scene)`, told apart by which
+  argument names a scene. A label missing from the current scene is looked up in the others.
+- **Runtime** (`src/script-runtime.ts`, driven by `FLAPlayer`): after each tick's render it runs
+  the scripts of the frames entered: the main timeline's (not a one-frame timeline wrapping), each
+  clip that moved (`advanceMovieClipPlayheads(onEnter)`), and frame 0 of clips that appeared
+  (`elapsed === 0`). A goto queues the target frame's script (64 entries per run, so goto loops
+  end); changes trigger up to `MAX_SCRIPT_RENDER_ROUNDS` re-renders, each running the scripts of
+  clips it placed. `stop()` on the main timeline holds it (`rootStopped`) while clips keep
+  playing; `nextScene`/`prevScene` stop like `nextFrame`. Seeking, scrubbing and stepping don't run
+  scripts; the frame's script runs when playback starts there (`pendingEntry`). A handler that
+  plays the main timeline while the viewer is paused starts playback.
+- **Handlers are derived, not registered**: a timeline's active listeners are those its keyframes
+  up to the current frame add (deduped by target, event and handler; `removeEventListener`
+  removes, an AS2 assignment replaces), so a seek gives the buttons playback would. AS2 `on()`
+  runs in the timeline holding a button, or in the clip itself. An event goes to the innermost
+  node under the pointer with a handler for it (no AS3 bubbling to several).
+- **Targets** are `ScriptNode`s the renderer records per `renderFrame`: movie clips and buttons by
+  instance key, with the nearest movie clip (or '' for the main timeline) as parent, so a clip
+  inside a graphic is a child of the graphic's clip, as in a published SWF.
+- **Hit testing**: every button, and every clip, collects the fill paths, text boxes and bitmap
+  rectangles drawn inside it with their inverse canvas transform; a button with content on its
+  hit frame (frame 4) uses that instead, at its first frame for nested symbols. The topmost area
+  (drawn last) wins. Masks don't clip hit areas. Buttons show frame 1 (Over) and 2 (Down) when
+  they exist.
+- **Unresolved targets**: a command or handler whose path names no node on stage is recorded once
+  (`ScriptRuntime.unresolvedTargets()`, "`Scene 1: menu_mc.gotoAndStop()`") and shown with the
+  skipped statements in the debug panel.
+- **Script elements**: XFL keyframes carry `<Actionscript><script>`; custom-platform documents
+  (PixiAnimate) write `<Framescript language="JavaScript">` instead; both fill `actionScript`.
+- **Binary FLAs**: in Flash MX 2004's `btnstrob.fla` a frame's script is a Flash string 16 bytes
+  after the frame record's label (`src/binary-frame-scripts.ts`). A script is attributed to its
+  keyframe by byte range, or without a timeline walk to the layer whose record follows it.
+  Flash MX (JPEXS `v1-ui-mx.fla`) writes the same record with 8-bit strings (`<u8 len>` or
+  `FF <u16 len>`), but its layers aren't read yet, so its scripts aren't attached. Other binary
+  versions are unverified.
 
 ### Pre-CS5 binary FLA (issue #8)
 - Binary FLAs are **OLE2 / MS Compound File Binary** (magic `D0 CF 11 E0 A1 B1 1A E1`), not
@@ -1108,8 +1166,8 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
 - `parse()` accepts `File | Blob | ArrayBuffer | Uint8Array`. Pass
   `{ structureOnly: true }` as the 4th argument to skip bitmap/audio/video decoding (item
   metadata is still parsed); the viewer never sets it.
-- Tooling-only fields the renderer ignores: instance `name` on symbol instances and
-  dynamic/input text, `TextInstance.textType`, `Frame.actionScript`, `Symbol.linkage*`, and
+- Tooling-only fields the renderer ignores: instance `name` on dynamic/input text,
+  `TextInstance.textType`, `Symbol.linkage*`, and
   `SymbolInstance.componentParameters` (from `<persistentData><PD n t v>`).
 - `<DOMComponentInstance>` parses as a movieclip symbol instance (it was dropped before),
   and `<DOMCompiledClipItem>` library items load into `doc.symbols` as movieclips.

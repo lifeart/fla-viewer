@@ -183,12 +183,12 @@ Currently implemented: Button symbols show first frame (up state), frame labels 
 | Feature | Status | Notes |
 |---------|--------|-------|
 | **Frame Labels** | ✅ | Parsed from `name` and `labelType` attributes |
-| **Button States** | ⚠️ | Up state rendered, Over/Down not interactive |
-| **Mouse Events** | ❌ | Click, rollover, rollout detection not implemented |
+| **Button States** | ✅ | Up, Over and Down follow the pointer |
+| **Mouse Events** | ✅ | Press, release, release outside, rollover, rollout on buttons and on clips with handlers (`src/script-runtime.ts`) |
 | **Hit Area** | ✅ | Detected from frame 4 or "hit" labeled frame, visualized in debug mode |
 | **MovieClip Independence** | ✅ | Each instance has independent playhead, auto-advances during playback |
 | **Scenes** | ✅ | Multiple scenes with navigation, global frame seeking, auto-advance |
-| **Frame Scripts** | ❌ | ActionScript not executed |
+| **Frame Scripts** | ⚠️ | Timeline commands and simple mouse handlers run (`src/timeline-script.ts`); everything else is skipped |
 
 ### Hit Area Implementation
 

@@ -48,6 +48,10 @@ export class FLAViewerApp {
   private implicitMoveToCheckbox: HTMLInputElement;
   private edgeSplittingCheckbox: HTMLInputElement;
   private cameraLayerInfo: HTMLElement;
+  private runScriptsCheckbox: HTMLInputElement | null;
+  private scriptInfo: HTMLElement | null;
+  // A press landed on a button: it is not the start of a pan.
+  private pointerOnButton = false;
   private videoControls: HTMLElement;
   private audioControls: HTMLElement;
   private loadingText: HTMLElement;
@@ -140,6 +144,8 @@ export class FLAViewerApp {
     this.implicitMoveToCheckbox = document.getElementById('implicit-moveto-checkbox') as HTMLInputElement;
     this.edgeSplittingCheckbox = document.getElementById('edge-splitting-checkbox') as HTMLInputElement;
     this.cameraLayerInfo = document.getElementById('camera-layer-info')!;
+    this.runScriptsCheckbox = document.getElementById('run-scripts-checkbox') as HTMLInputElement | null;
+    this.scriptInfo = document.getElementById('script-info');
     this.videoControls = document.getElementById('video-controls')!;
     this.audioControls = document.getElementById('audio-controls')!;
     this.loadingText = document.getElementById('loading-text')!;
@@ -236,9 +242,29 @@ export class FLAViewerApp {
       this.startDropZoneDrag(e.touches[0].clientX, e.touches[0].clientY);
     }, { passive: true });
 
+    // Buttons and clips with mouse handlers (frame scripts). Pointer events
+    // fire before the mouse/touch events that pan, so a press on a button
+    // doesn't drag the stage.
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.pointerOnButton = !!this.player && e.button === 0 && this.player.pointerDown(e.clientX, e.clientY);
+    });
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (!this.player || this.isDraggingCanvas) return;
+      this.canvas.style.cursor = this.player.pointerMove(e.clientX, e.clientY) ? 'pointer' : '';
+    });
+    this.canvas.addEventListener('pointerleave', () => {
+      this.player?.pointerLeave();
+      this.canvas.style.cursor = '';
+    });
+    document.addEventListener('pointerup', (e) => {
+      if (!this.pointerOnButton) return;
+      this.pointerOnButton = false;
+      this.player?.pointerUp(e.clientX, e.clientY);
+    });
+
     // Canvas drag to pan
     this.canvas.addEventListener('mousedown', (e) => {
-      if (!this.player) return;
+      if (!this.player || this.pointerOnButton) return;
       this.isDraggingCanvas = true;
       this.canvasDragStartX = e.clientX;
       this.canvasDragStartY = e.clientY;
@@ -249,7 +275,7 @@ export class FLAViewerApp {
     this.canvas.addEventListener('dblclick', () => this.player?.resetView());
 
     this.canvas.addEventListener('touchstart', (e) => {
-      if (!this.player || e.touches.length > 1) return;
+      if (!this.player || e.touches.length > 1 || this.pointerOnButton) return;
       this.isDraggingCanvas = true;
       this.canvasDragStartX = e.touches[0].clientX;
       this.canvasDragStartY = e.touches[0].clientY;
@@ -419,6 +445,10 @@ export class FLAViewerApp {
     });
 
     // Follow camera toggle
+    this.runScriptsCheckbox?.addEventListener('change', () => {
+      this.player?.setScriptsEnabled(this.runScriptsCheckbox!.checked);
+    });
+
     this.followCameraCheckbox.addEventListener('change', () => {
       this.player?.setFollowCamera(this.followCameraCheckbox.checked);
     });
@@ -723,6 +753,7 @@ export class FLAViewerApp {
     if (!this.debugMode) {
       this.debugMode = true;
       this.player.enableDebugMode();
+      this.updateScriptInfo();
       this.debugBtn.classList.add('active');
       this.debugPanel.classList.add('active');
       this.lastDebugFrame = this.player.getState().currentFrame;
@@ -1007,6 +1038,27 @@ export class FLAViewerApp {
     }
   }
 
+  // Debug panel: whether scripts run, and which statements in them don't.
+  private updateScriptInfo(): void {
+    if (!this.player || !this.runScriptsCheckbox || !this.scriptInfo) return;
+    if (!this.player.hasScripts()) {
+      this.scriptInfo.textContent = 'No scripts';
+      this.scriptInfo.title = '';
+      return;
+    }
+    const skipped = this.player.getSkippedScriptStatements();
+    const unresolved = this.player.getUnresolvedScriptTargets();
+    const parts: string[] = [];
+    if (skipped.length > 0) parts.push(`${skipped.length} statement${skipped.length === 1 ? '' : 's'} not run`);
+    if (unresolved.length > 0) parts.push(`${unresolved.length} target${unresolved.length === 1 ? '' : 's'} not found`);
+    this.scriptInfo.textContent = parts.length === 0 ? 'Timeline commands and buttons run' : `${parts.join(', ')} (hover to list)`;
+    const lines = [
+      ...unresolved.map((u) => `Target not found: ${u}`),
+      ...skipped.map((s) => `${s.where}: ${s.statement}`),
+    ];
+    this.scriptInfo.title = lines.slice(0, 40).join('\n') + (lines.length > 40 ? `\n… and ${lines.length - 40} more` : '');
+  }
+
   private hasLoadedAudio(doc: FLADocument): boolean {
     for (const sound of doc.sounds.values()) {
       if (sound.audioData) {
@@ -1192,6 +1244,8 @@ export class FLAViewerApp {
       // Reset follow camera state for new file
       this.followCameraCheckbox.checked = false;
       this.updateCameraInfo();
+      if (this.runScriptsCheckbox) this.player.setScriptsEnabled(this.runScriptsCheckbox.checked);
+      this.updateScriptInfo();
 
       // Update initial state
       this.updateUI(this.player.getState());
