@@ -140,9 +140,41 @@ function frameEntryCode(script: string): string {
 // gotoAndStop() or a function named stop.
 const OWN_STOP_CALL = /(?<![\w$.])(?<!\bfunction\s+)(?:this\s*\.\s*)?stop\s*\(\s*\)/;
 
+/**
+ * Drop `with (target) { … }` and AS1 `tellTarget (target) { … }` blocks: a
+ * bare `stop()` in them stops the target, not this timeline.
+ */
+function withoutRetargetedBlocks(code: string): string {
+  const head = /(?<![\w$.])(?:with|tellTarget)\s*\(/g;
+  let out = '';
+  let from = 0;
+  for (let m = head.exec(code); m; m = head.exec(code)) {
+    let i = m.index + m[0].length;
+    for (let depth = 1; i < code.length && depth > 0; i++) {
+      if (code[i] === '(') depth++;
+      else if (code[i] === ')') depth--;
+    }
+    while (i < code.length && /\s/.test(code[i])) i++;
+    let end = i;
+    if (code[i] === '{') {
+      for (let depth = 0; end < code.length; end++) {
+        if (code[end] === '{') depth++;
+        else if (code[end] === '}' && --depth === 0) { end++; break; }
+      }
+    } else {
+      const semi = code.indexOf(';', i);
+      end = semi < 0 ? code.length : semi + 1;
+    }
+    out += code.slice(from, m.index) + ' ';
+    from = end;
+    head.lastIndex = end;
+  }
+  return out + code.slice(from);
+}
+
 /** True when a frame script calls the timeline's own `stop()` as the frame is entered. */
 export function callsStop(script: string): boolean {
-  return OWN_STOP_CALL.test(frameEntryCode(script));
+  return OWN_STOP_CALL.test(withoutRetargetedBlocks(frameEntryCode(script)));
 }
 
 /**

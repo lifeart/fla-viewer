@@ -74,6 +74,23 @@ describe('compileFrameScript: timeline commands', () => {
     expect(actions).toEqual([{ op: 'stop', target: [] }]);
   });
 
+  it('sends bare commands in with() and tellTarget() to their target', () => {
+    const { actions } = compileFrameScript('with (menu_mc) { stop(); gotoAndStop("open"); }\ntellTarget ("/intro/logo") { play(); }\ntellTarget ("../") { nextFrame(); }\ntellTarget (_root.box) { prevFrame(); }\ntellTarget (root["tip"]) { trace("x"); stop(); }', 'as');
+    expect(actions).toEqual([
+      { op: 'stop', target: [{ kind: 'child', name: 'menu_mc' }] },
+      { op: 'gotoAndStop', target: [{ kind: 'child', name: 'menu_mc' }], args: [{ kind: 'label', label: 'open' }] },
+      { op: 'play', target: [{ kind: 'root' }, { kind: 'child', name: 'intro' }, { kind: 'child', name: 'logo' }] },
+      { op: 'nextFrame', target: [{ kind: 'parent' }] },
+      { op: 'prevFrame', target: [{ kind: 'root' }, { kind: 'child', name: 'box' }] },
+      { op: 'stop', target: [{ kind: 'root' }, { kind: 'child', name: 'tip' }] },
+    ]);
+  });
+
+  it('does not count a stop() inside with() as the timeline\'s own stop', () => {
+    expect(compileFrameScript('if (a) { with (mc) stop(); }', 'as').actions).toEqual([]);
+    expect(compileFrameScript('if (a) { tellTarget("mc") { stop(); } }', 'as').actions).toEqual([]);
+  });
+
   it('ignores comments, strings and trace', () => {
     const { actions, skipped } = compileFrameScript('// stop();\n/* play(); */\ntrace("gotoAndPlay(3)");\nnextFrame();', 'as');
     expect(actions).toEqual([{ op: 'nextFrame', target: [] }]);

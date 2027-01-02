@@ -753,6 +753,7 @@ export class FLAViewerApp {
     if (!this.debugMode) {
       this.debugMode = true;
       this.player.enableDebugMode();
+      this.updateScriptInfo();
       this.debugBtn.classList.add('active');
       this.debugPanel.classList.add('active');
       this.lastDebugFrame = this.player.getState().currentFrame;
@@ -1040,18 +1041,22 @@ export class FLAViewerApp {
   // Debug panel: whether scripts run, and which statements in them don't.
   private updateScriptInfo(): void {
     if (!this.player || !this.runScriptsCheckbox || !this.scriptInfo) return;
-    this.player.setScriptsEnabled(this.runScriptsCheckbox.checked);
     if (!this.player.hasScripts()) {
       this.scriptInfo.textContent = 'No scripts';
       this.scriptInfo.title = '';
       return;
     }
     const skipped = this.player.getSkippedScriptStatements();
-    this.scriptInfo.textContent = skipped.length === 0
-      ? 'Timeline commands and buttons run'
-      : `${skipped.length} statement${skipped.length === 1 ? '' : 's'} not run (hover to list)`;
-    this.scriptInfo.title = skipped.slice(0, 40).map((s) => `${s.where}: ${s.statement}`).join('\n') +
-      (skipped.length > 40 ? `\n… and ${skipped.length - 40} more` : '');
+    const unresolved = this.player.getUnresolvedScriptTargets();
+    const parts: string[] = [];
+    if (skipped.length > 0) parts.push(`${skipped.length} statement${skipped.length === 1 ? '' : 's'} not run`);
+    if (unresolved.length > 0) parts.push(`${unresolved.length} target${unresolved.length === 1 ? '' : 's'} not found`);
+    this.scriptInfo.textContent = parts.length === 0 ? 'Timeline commands and buttons run' : `${parts.join(', ')} (hover to list)`;
+    const lines = [
+      ...unresolved.map((u) => `Target not found: ${u}`),
+      ...skipped.map((s) => `${s.where}: ${s.statement}`),
+    ];
+    this.scriptInfo.title = lines.slice(0, 40).join('\n') + (lines.length > 40 ? `\n… and ${lines.length - 40} more` : '');
   }
 
   private hasLoadedAudio(doc: FLADocument): boolean {
@@ -1239,6 +1244,7 @@ export class FLAViewerApp {
       // Reset follow camera state for new file
       this.followCameraCheckbox.checked = false;
       this.updateCameraInfo();
+      if (this.runScriptsCheckbox) this.player.setScriptsEnabled(this.runScriptsCheckbox.checked);
       this.updateScriptInfo();
 
       // Update initial state

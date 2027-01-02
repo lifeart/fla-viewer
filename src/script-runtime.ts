@@ -71,6 +71,8 @@ export class ScriptRuntime {
   private queue: string[] = [];
   private entries = 0;
   private changed = false;
+  // Commands and handlers whose target is not on stage, as "timeline: path.command()".
+  private unresolved = new Set<string>();
   private over: string | undefined;
   private down: string | undefined;
 
@@ -191,7 +193,10 @@ export class ScriptRuntime {
 
   private exec(context: string, action: ScriptAction): void {
     const key = this.resolve(context, action.target);
-    if (key === undefined) return;
+    if (key === undefined) {
+      this.noteUnresolved(context, action.target, `${action.op}()`);
+      return;
+    }
     if (key === '') this.execRoot(action);
     else {
       const node = this.renderer.getScriptNodes().get(key);
@@ -408,9 +413,9 @@ export class ScriptRuntime {
       if (frame === undefined) continue;
       for (const listener of this.activeListeners(timelineNode.timeline, frame)) {
         if (listener.event !== event) continue;
-        if (this.resolve(timelineNode.key, listener.target) === node.key) {
-          handlers.push({ context: timelineNode.key, actions: listener.actions });
-        }
+        const target = this.resolve(timelineNode.key, listener.target);
+        if (target === node.key) handlers.push({ context: timelineNode.key, actions: listener.actions });
+        else if (target === undefined) this.noteUnresolved(timelineNode.key, listener.target, `${listener.event} handler`);
       }
     }
     return handlers;
@@ -512,6 +517,21 @@ export class ScriptRuntime {
     const nodes = this.renderer.getScriptNodes();
     const isButton = (key: string | undefined) => key !== undefined && nodes.get(key)?.kind === 'button';
     this.renderer.setButtonPointer(isButton(this.over) ? this.over : undefined, isButton(this.down) ? this.down : undefined);
+  }
+
+  private noteUnresolved(context: string, steps: readonly PathStep[], what: string): void {
+    const node = this.renderer.getScriptNodes().get(context);
+    const where = node ? (node.kind === 'root' ? node.timeline.name : node.instance?.libraryItemName ?? node.timeline.name) : '?';
+    const path = steps.map((s) => (s.kind === 'child' ? s.name : s.kind === 'root' ? '_root' : '_parent')).join('.');
+    const text = `${where}: ${path ? `${path}.` : ''}${what}`;
+    if (this.unresolved.has(text)) return;
+    this.unresolved.add(text);
+    console.warn(`Script target not found on stage, skipped: ${text}`);
+  }
+
+  /** Commands and handlers seen so far whose target was not on stage (for the debug panel). */
+  unresolvedTargets(): string[] {
+    return [...this.unresolved];
   }
 
   /** Statements the document's scripts contain that are not run (for the debug panel). */

@@ -250,6 +250,16 @@ describe('FLAParser linkage and frame scripts', () => {
     expect(doc.timelines[0].layers[0].frames[0].actionScript).toBe('stop();\n  hero._x = 10;');
   });
 
+  it('captures a <Framescript> block from a custom-platform document (PixiAnimate)', async () => {
+    const bytes = await zipBytes({
+      'DOMDocument.xml': domDocument('', {
+        frameExtra: '<Framescript language="JavaScript"><script><![CDATA[this.stop();]]></script></Framescript>',
+      }),
+    });
+    const doc = await new FLAParser().parse(bytes);
+    expect(doc.timelines[0].layers[0].frames[0].actionScript).toBe('this.stop();');
+  });
+
   it('captures an AS2 script attached to a symbol instance (on handlers)', async () => {
     const bytes = await zipBytes({
       'DOMDocument.xml': domDocument(`<DOMSymbolInstance libraryItemName="Btn" symbolType="button" name="b">

@@ -217,6 +217,11 @@ export class FLAPlayer {
     return this.scriptsEnabled && this.rootStopped;
   }
 
+  /** Script commands and handlers whose target wasn't on stage when they ran. */
+  getUnresolvedScriptTargets(): string[] {
+    return this.scriptRuntime?.unresolvedTargets() ?? [];
+  }
+
   /** Statements in the document's scripts that are not run. */
   getSkippedScriptStatements(): { where: string; statement: string }[] {
     return this.scriptRuntime?.skippedStatements() ?? [];

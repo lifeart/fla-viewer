@@ -282,6 +282,26 @@ describe('script runtime (player)', () => {
     expect(player.getState().currentFrame).toBe(5);
   });
 
+  it('reports commands and handlers whose target is not on stage', async () => {
+    await player.setDocument(docWith({
+      frames: 3,
+      scripts: { 1: 'missing_mc.gotoAndStop(2);\nghost_btn.addEventListener(MouseEvent.CLICK, go);\nfunction go(e) { play(); }' },
+      elements: [named(createSymbolInstance('Btn', { symbolType: 'button', matrix: { tx: 100, ty: 100 } }), 'b')],
+      symbols: [buttonSymbol()],
+    }));
+    player.play();
+    tick(player);
+    const p = clientPoint(150, 150);
+    player.pointerMove(p.x, p.y);
+    player.pointerDown(p.x, p.y);
+    player.pointerUp(p.x, p.y);
+    expect(player.getUnresolvedScriptTargets()).toEqual([
+      'Scene 1: missing_mc.gotoAndStop()',
+      'Scene 1: ghost_btn.release handler',
+    ]);
+    expect(player.getState().currentFrame).toBe(1);
+  });
+
   it('gives up on a goto loop instead of hanging', async () => {
     await player.setDocument(docWith({
       frames: 3,

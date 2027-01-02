@@ -220,6 +220,8 @@ interface ParseContext {
   lang: ScriptLanguage;
   /** What `this` means inside the body being parsed (AS2 `btn.onRelease = function` bodies: the button). */
   thisPath: PathStep[];
+  /** Where bare names resolve first: `with (mc) { stop(); }` and `tellTarget ("mc")` bodies. */
+  scopePath?: PathStep[];
 }
 
 class Parser {
@@ -449,6 +451,7 @@ class Parser {
       return [];
     }
     if (t.value === 'var' || t.value === 'let' || t.value === 'const') return this.parseVar(ctx);
+    if ((t.value === 'with' || t.value === 'tellTarget') && this.isPunct('(', 1)) return this.parseRetarget(ctx);
     if (CONTROL_KEYWORDS.has(t.value)) return null;
 
     const start = this.pos;
@@ -470,6 +473,25 @@ class Parser {
       return [{ kind: 'listener', target: path.steps, event: kind, handler, remove: false, assign: true }];
     }
     return null;
+  }
+
+  /** `with (path) { … }`, `tellTarget (path) { … }` or AS1 `tellTarget ("slash/path") { … }`: bare commands go to the target. */
+  private parseRetarget(ctx: ParseContext): Item[] | null {
+    const keyword = this.peek()!.value;
+    this.pos += 2; // keyword (
+    let target: PathStep[] | null = null;
+    if (keyword === 'tellTarget' && this.peek()?.type === 'string' && this.isPunct(')', 1)) {
+      target = slashPath(this.peek()!.value);
+      this.pos++;
+    } else {
+      const path = this.parsePath(ctx);
+      if (path) target = path.last === undefined ? path.steps : [...path.steps, ...childStep(path.last)];
+    }
+    if (!target || !this.isPunct(')')) return null;
+    this.pos++;
+    if (!this.isPunct('{')) return null;
+    const scope = [...(ctx.scopePath ?? []), ...target];
+    return this.parseBlock({ ...ctx, scopePath: target[0]?.kind === 'root' ? target : scope });
   }
 
   private parseVar(ctx: ParseContext): Item[] | null {
@@ -564,6 +586,7 @@ class Parser {
     } else {
       this.pos++;
       last = first.value;
+      steps.push(...(ctx.scopePath ?? []));
     }
     for (;;) {
       if (this.isPunct('.') && this.isIdent(undefined, 1)) {
@@ -694,6 +717,28 @@ class Parser {
     if (!Number.isInteger(n)) return null;
     return { kind: 'relative', delta: op.value === '+' ? n : -n };
   }
+}
+
+function childStep(name: string): PathStep[] {
+  if (ROOT_NAMES.has(name)) return [{ kind: 'root' }];
+  if (PARENT_NAMES.has(name)) return [{ kind: 'parent' }];
+  return [{ kind: 'child', name }];
+}
+
+/** An AS1 target path: `/` is the root, `..` the parent, `a/b` or `a.b` children, `_root.a` too. */
+function slashPath(text: string): PathStep[] | null {
+  const steps: PathStep[] = [];
+  let rest = text.trim();
+  if (rest.startsWith('/')) { steps.push({ kind: 'root' }); rest = rest.slice(1); }
+  for (const segment of rest.split('/')) {
+    if (segment === '..') { steps.push({ kind: 'parent' }); continue; }
+    for (const part of segment.split(/[.:]/)) {
+      if (part === '') continue;
+      if (!/^[A-Za-z_$][\w$]*$/.test(part)) return null;
+      steps.push(...childStep(part));
+    }
+  }
+  return steps;
 }
 
 // ── Expansion ─────────────────────────────────────────────────────────────

@@ -1086,7 +1086,8 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   names, `["name"]`, `getChildByName("name")`, `_this`); mouse handlers (AS2 `on (…)` on an
   instance, AS2 `btn.onRelease = …`, `addEventListener`/`removeEventListener` with
   `MouseEvent.X` or a CreateJS event string, a named handler, `handler.bind(this)` or an inline
-  function); calls to functions the script declares (expanded, 8 deep). Everything else is
+  function); calls to functions the script declares (expanded, 8 deep); `with (path)` and `tellTarget (path or
+  "slash/path")` blocks, whose bare commands go to that target (`ParseContext.scopePath`). Everything else is
   skipped whole (control flow by its structure, the rest up to `;` or a line break where a
   statement can end) and listed in `skipped`. Handler bodies don't run at frame entry.
 - **Frame numbers.** ActionScript is 1-based, Canvas JavaScript 0-based; `detectScriptLanguage`
@@ -1116,10 +1117,17 @@ public XFL projects). Tests: `src/__tests__/xfl-version-cases.test.ts`.
   hit frame (frame 4) uses that instead, at its first frame for nested symbols. The topmost area
   (drawn last) wins. Masks don't clip hit areas. Buttons show frame 1 (Over) and 2 (Down) when
   they exist.
+- **Unresolved targets**: a command or handler whose path names no node on stage is recorded once
+  (`ScriptRuntime.unresolvedTargets()`, "`Scene 1: menu_mc.gotoAndStop()`") and shown with the
+  skipped statements in the debug panel.
+- **Script elements**: XFL keyframes carry `<Actionscript><script>`; custom-platform documents
+  (PixiAnimate) write `<Framescript language="JavaScript">` instead; both fill `actionScript`.
 - **Binary FLAs**: in Flash MX 2004's `btnstrob.fla` a frame's script is a Flash string 16 bytes
   after the frame record's label (`src/binary-frame-scripts.ts`). A script is attributed to its
   keyframe by byte range, or without a timeline walk to the layer whose record follows it.
-  Other binary versions are unverified.
+  Flash MX (JPEXS `v1-ui-mx.fla`) writes the same record with 8-bit strings (`<u8 len>` or
+  `FF <u16 len>`), but its layers aren't read yet, so its scripts aren't attached. Other binary
+  versions are unverified.
 
 ### Pre-CS5 binary FLA (issue #8)
 - Binary FLAs are **OLE2 / MS Compound File Binary** (magic `D0 CF 11 E0 A1 B1 1A E1`), not

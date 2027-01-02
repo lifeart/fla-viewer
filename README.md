@@ -30,10 +30,10 @@ Open Adobe Animate / Flash `.fla` files in the browser. Parsing, playback and ex
 - Hidden layers and folders, guide layers, auto-detected camera layer with optional follow mode
 
 **Scripts and buttons**
-- Timeline commands in frame scripts run: `stop()`, `play()`, `gotoAndPlay()`, `gotoAndStop()` (frame numbers, labels, scenes, `currentFrame ± n`), `nextFrame()`, `prevFrame()`, `nextScene()`, `prevScene()`, on the main timeline, the clip itself, or a clip reached through `_root`, `_parent`, `root`, `parent`, `exportRoot` or instance names
+- Timeline commands in frame scripts run: `stop()`, `play()`, `gotoAndPlay()`, `gotoAndStop()` (frame numbers, labels, scenes, `currentFrame ± n`), `nextFrame()`, `prevFrame()`, `nextScene()`, `prevScene()`, on the main timeline, the clip itself, or a clip reached through `_root`, `_parent`, `root`, `parent`, `exportRoot` or instance names, including bare commands inside `with (clip) { … }` and `tellTarget ("/path") { … }`
 - Buttons show their Over and Down states and respond to clicks and rollovers: AS2 `on (release)`, AS2 `btn.onRelease = function () {…}`, AS3 `btn.addEventListener(MouseEvent.CLICK, handler)` and Animate Canvas `this.btn.addEventListener("click", handler.bind(this))`, when the handler is made of the commands above
 - ActionScript 1/2/3 and Canvas JavaScript; frame scripts of binary Flash MX 2004 files too
-- Scripts are never evaluated: each one is parsed and only those statements run. Everything else is skipped and listed in the debug panel, where scripts can also be switched off. Seeking and scrubbing don't run scripts
+- Scripts are never evaluated: each one is parsed and only those statements run. Everything else is skipped and listed in the debug panel, along with commands whose target clip or button isn't on stage. Scripts can also be switched off there. Seeking and scrubbing don't run scripts
 
 **Drawing**
 - Shapes from quadratic `edges` and cubic `cubics` data, solid / dashed strokes, caps, joints, miter limit

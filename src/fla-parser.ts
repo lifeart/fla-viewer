@@ -890,8 +890,9 @@ export class FLAParser {
       const label = frameEl.getAttribute('name') || undefined;
       const labelType = frameEl.getAttribute('labelType') as 'name' | 'comment' | 'anchor' | null;
 
-      // Parse the keyframe's frame action (XFL <Actionscript><script> CDATA).
-      const scriptEl = frameEl.querySelector(':scope > Actionscript > script');
+      // Parse the keyframe's frame action (XFL <Actionscript><script> CDATA, or
+      // <Framescript> in custom-platform documents such as PixiAnimate).
+      const scriptEl = frameEl.querySelector(':scope > Actionscript > script, :scope > Framescript > script');
       const actionScript = scriptEl?.textContent?.trim() || undefined;
 
       frames.push({
