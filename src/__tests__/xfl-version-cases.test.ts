@@ -1041,6 +1041,11 @@ describe('movie clip instances (no symbolType attribute)', () => {
         'LIBRARY/B.xml': symbolItem('B', graphicOf('A')),
         'LIBRARY/Inner.xml': innerItem,
       });
+      // The parser drops the placement that closes the loop (B -> A); put it
+      // back, since the renderer's search must still cope with a cycle.
+      const bFrame = doc.symbols.get('B')!.timeline.layers[0].frames[0];
+      expect(bFrame.elements).toHaveLength(0);
+      bFrame.elements.push({ ...doc.timelines[0].layers[0].frames[0].elements[0] } as SymbolInstance);
       const renderer = new FLARenderer(document.createElement('canvas'));
       await renderer.setDocument(doc);
       const has = (name: string) => (renderer as any).hasMovieClipInside(doc.symbols.get(name));

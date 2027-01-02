@@ -149,6 +149,30 @@ const MAX_MEDIA_REF = 5000;
 const MAX_NAME_LEN = 0x40;
 
 /**
+ * Read the Flash MX form of the trailing library reference that starts at `p`
+ * (just past the placeholder `media_ref`, which MX always writes as 1):
+ * 11 bytes that begin with 01 and end with FF (`01 00 00 00 00 00 00 FF FF FF
+ * FF` in most records; some carry other values in between), an 8-bit
+ * length-prefixed name, then the real `u32 media_ref`. Returns null unless the
+ * two fixed bytes match, the name is clean text and the reference is in range.
+ */
+function readMxLibraryRef(data: Uint8Array, p: number): { ref: number; end: number } | null {
+  const nameAt = p + 11;
+  if (nameAt + 1 > data.length || data[p] !== 0x01 || data[p + 10] !== 0xff) return null;
+  const len = data[nameAt];
+  if (len > MAX_NAME_LEN) return null;
+  const refAt = nameAt + 1 + len;
+  if (refAt + 4 > data.length) return null;
+  for (let i = nameAt + 1; i < refAt; i++) {
+    if (data[i] < 0x20) return null;
+  }
+  const ref =
+    (data[refAt] | (data[refAt + 1] << 8) | (data[refAt + 2] << 16) | (data[refAt + 3] << 24)) >>> 0;
+  if (ref < 1 || ref > MAX_MEDIA_REF) return null;
+  return { ref, end: refAt + 4 };
+}
+
+/**
  * Try to parse a `CPicSymbol`-derived placement body starting at `bodyStart`
  * (the byte just past the placement's class tag). Returns the decoded instance
  * or null if the bytes do not validate as a leaf placement. Uses a fresh reader
@@ -232,6 +256,16 @@ export function tryParseInstanceAt(
       const ref = r.u32();
       if (ref >= 1 && ref <= MAX_MEDIA_REF) mediaRef = ref;
       else r.pos = p;
+    } else {
+      // Flash MX writes the same record with an 8-bit name in place of the
+      // UTF-16 one (seen in JPEXS's v1-ui-mx.fla), see readMxLibraryRef.
+      // Without this, every MX placement pointed at Symbol 1, including the
+      // ones inside Symbol 1, and the renderer recursed until the tab died.
+      const mxRef = mediaRef === 1 ? readMxLibraryRef(data, p) : null;
+      if (mxRef) {
+        mediaRef = mxRef.ref;
+        r.pos = mxRef.end;
+      }
     }
 
     return {
